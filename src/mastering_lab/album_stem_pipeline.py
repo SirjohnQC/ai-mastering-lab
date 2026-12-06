@@ -39,6 +39,9 @@ def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=Fa
         return False
     if result.get('album_auto_cleanup_enabled', False) != auto_cleanup:
         return False
+    # Masters made by loudnorm's dynamic AGC are re-rendered with the limiter path.
+    if result.get('ffmpeg_normalization_mode') == 'dynamic':
+        return False
     if bool(result.get('album_corrective_eq')) != bool(corrective_eq):
         return False
     master = result.get('file')

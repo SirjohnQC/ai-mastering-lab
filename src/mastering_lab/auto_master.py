@@ -86,6 +86,51 @@ def _sample_peak(path: Path) -> float:
     return 20 * math.log10(peak) if peak > 0 else float('-inf')
 
 
+def _limiter_filter(gain_db: float, ceiling_db: float, sample_rate: int, resampler: str) -> str:
+    # 4x oversampling lets a sample-peak limiter control inter-sample (true) peaks.
+    up = f'aresample={sample_rate * 4}' + resampler
+    down = f'aresample={sample_rate}' + resampler
+    return (f'volume={gain_db:.3f}dB,{up},'
+            f'alimiter=limit={10 ** (ceiling_db / 20):.6f}:attack=1:release=60:'
+            f'level=disabled:latency=1:asc=1:asc_level=0.5,{down}')
+
+
+def _render_limited(ffmpeg: str, source: Path, tmp: Path, gain: float, render_tp: float,
+                    target_lufs: float, target_tp: float, sample_rate: int, *, stop=None):
+    """Static gain + lookahead limiter, corrected from measured passes (at most 3)."""
+    ceiling = render_tp - 0.30
+    resampler = ':resampler=soxr:precision=28'
+    after = None
+    for attempt in range(3):
+        args = [ffmpeg, '-hide_banner', '-nostats', '-y', '-i', str(source), '-vn', '-af',
+                _limiter_filter(gain, ceiling, sample_rate, resampler),
+                '-ar', str(sample_rate), '-ac', '2', '-c:a', 'pcm_s24le', str(tmp)]
+        try:
+            _ffmpeg(args, stop=stop)
+        except MasteringCancelled:
+            raise
+        except MasteringError:
+            if not resampler:
+                raise
+            # FFmpeg builds without libsoxr: use the built-in resampler.
+            resampler = ''
+            args[args.index('-af') + 1] = _limiter_filter(gain, ceiling, sample_rate, resampler)
+            _ffmpeg(args, stop=stop)
+        after = _measure(ffmpeg, tmp, stop=stop)
+        lufs, tp = float(after['input_i']), float(after['input_tp'])
+        if not (math.isfinite(lufs) and math.isfinite(tp)):
+            break
+        if abs(lufs - target_lufs) <= 0.3 and tp <= target_tp:
+            break
+        if tp > target_tp:
+            ceiling -= 0.3
+        gain = max(-30.0, min(24.0, gain + target_lufs - lufs))
+    report = {'gain_db': round(gain, 2), 'ceiling_dbfs': round(ceiling, 2),
+              'oversampling': 4, 'resampler': 'soxr' if resampler else 'swr',
+              'passes': attempt + 1}
+    return report, after
+
+
 def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
                 stop=None, progress=None, ffmpeg_path=None) -> dict:
     """Master one stereo WAV with verified output. Returns JSON-compatible report."""
@@ -126,16 +171,31 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
         if not all(math.isfinite(v) for v in values.values()):
             raise MasteringError('Le WAV ne permet pas une mesure loudness fiable (silence ?).')
         notify('Auto Master : normalisation et contrôle des crêtes', 38)
-        af = (f'loudnorm=I={target_lufs}:TP={render_tp}:LRA=11:'
-              f'measured_I={values["input_i"]}:measured_TP={values["input_tp"]}:'
-              f'measured_LRA={values["input_lra"]}:measured_thresh={values["input_thresh"]}:'
-              f'offset={values["target_offset"]}:linear=true:print_format=json')
-        render_report = _ffmpeg([ffmpeg, '-hide_banner', '-nostats', '-y', '-i', str(source),
-            '-vn', '-af', af, '-ar', str(meta['sample_rate']), '-ac', '2',
-            '-c:a', 'pcm_s24le', str(tmp)], stop=stop)
-        rendered = _json_report(render_report)
+        gain = target_lufs - values['input_i']
+        limiter = None
+        after = None
+        rendered = {}
+        if values['input_tp'] + gain <= render_tp:
+            # A pure gain change reaches the target: keep loudnorm's linear mode.
+            af = (f'loudnorm=I={target_lufs}:TP={render_tp}:LRA=11:'
+                  f'measured_I={values["input_i"]}:measured_TP={values["input_tp"]}:'
+                  f'measured_LRA={values["input_lra"]}:measured_thresh={values["input_thresh"]}:'
+                  f'offset={values["target_offset"]}:linear=true:print_format=json')
+            render_report = _ffmpeg([ffmpeg, '-hide_banner', '-nostats', '-y', '-i', str(source),
+                '-vn', '-af', af, '-ar', str(meta['sample_rate']), '-ac', '2',
+                '-c:a', 'pcm_s24le', str(tmp)], stop=stop)
+            rendered = _json_report(render_report)
+        if rendered.get('normalization_type', 'dynamic') != 'linear':
+            # loudnorm would otherwise switch to its dynamic AGC mode, which rides
+            # the gain through the song. Use one static gain and an oversampled
+            # lookahead limiter instead, then correct the gain from measurements.
+            notify('Auto Master : gain fixe et limiteur true peak', 45)
+            limiter, after = _render_limited(ffmpeg, source, tmp, gain, render_tp,
+                                             target_lufs, target_tp, meta['sample_rate'], stop=stop)
+            rendered = {'normalization_type': 'limiter'}
         notify('Vérification indépendante du WAV final', 77)
-        after = _measure(ffmpeg, tmp, stop=stop)
+        if after is None:
+            after = _measure(ffmpeg, tmp, stop=stop)
         output_meta = _probe_wav(tmp)
         if output_meta['sample_rate'] != meta['sample_rate'] or output_meta['channels'] != 2 or output_meta['subtype'] != 'PCM_24':
             raise MasteringError('Échec vérification : format du WAV exporté incorrect.')
@@ -172,6 +232,7 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
             'target_lufs': target_lufs, 'target_true_peak_dbtp': target_tp,
             'render_true_peak_ceiling_dbtp': render_tp,
             'ffmpeg_normalization_mode': rendered.get('normalization_type', 'unknown'),
+            'limiter': limiter,
             'qc_issues': issues,
             'scope': ('Première passe technique : loudness / true peak / PCM24. '
                       'Écoute critique, traitement tonal artistique et cohérence album NON certifiés.'),

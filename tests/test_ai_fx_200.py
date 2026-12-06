@@ -52,7 +52,7 @@ class TestEQMemory(unittest.TestCase):
         self.assertIn('do not infer',calls[0]['messages'][0]['content'])
 
     def test_ui_wiring(self):
-        ui=(Path(__file__).parents[1]/'src'/'mastering_lab'/'auto_studio_ui.py').read_text()
+        ui=(Path(__file__).parents[1]/'src'/'mastering_lab'/'auto_studio_ui.py').read_text(encoding="utf-8")
         self.assertIn('eq_preferences_path=self.root',ui)
         self.assertIn('fx_memory_status',ui)
         self.assertIn('record_eq_choice(',ui)

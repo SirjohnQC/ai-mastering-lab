@@ -93,7 +93,7 @@ def test_pipeline_uses_selected_audio_and_manifest(tmp_path, monkeypatch):
         selection_fn=lambda rendered:('vocal-focus',{'mode':'hermes','selected':'vocal-focus','reason':'ok'}))
     assert result['album_selected_candidate']=='vocal-focus'
     assert mastered[0].name=='vocal-focus.wav'
-    manifest=json.loads(Path(result['album_candidates_manifest']).read_text())
+    manifest=json.loads(Path(result['album_candidates_manifest']).read_text(encoding="utf-8"))
     assert manifest['selected']=='vocal-focus'
     assert manifest['ai_selection']['mode']=='hermes'
     assert result['album_pipeline'] == pipeline.PIPELINE_ID

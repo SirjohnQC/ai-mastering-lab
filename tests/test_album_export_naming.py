@@ -26,7 +26,7 @@ class TestAlbumExportNaming(unittest.TestCase):
             self.assertEqual(Path(result['file']),new)
             self.assertEqual(new.read_bytes(),b'fake wav data')
             self.assertFalse(old.exists())
-            self.assertEqual(json.loads(new.with_suffix('.qc.json').read_text())['file'],str(new))
+            self.assertEqual(json.loads(new.with_suffix('.qc.json').read_text(encoding="utf-8"))['file'],str(new))
     def test_qc_review_name(self):
         with tempfile.TemporaryDirectory() as d:
             old=Path(d)/'punchy-QC-REVIEW-20261123-183130-414144.wav'

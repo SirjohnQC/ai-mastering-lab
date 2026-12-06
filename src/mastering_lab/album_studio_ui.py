@@ -1265,8 +1265,12 @@ class AlbumStudioPage(QWidget):
         bottom.insertWidget(1, self.release_check_btn)
         self.export_masters_btn = QPushButton(self._album_text('Exporter l’album', 'Export Album'))
         self.export_masters_btn.clicked.connect(self._export_album)
+        self.export_review_btn = QPushButton(self._album_text('Revue IA de l’export', 'AI Export Review'))
+        self.export_review_btn.clicked.connect(self._review_export)
+        self._last_export_folder = None
         bottom.insertWidget(2, self.export_masters_btn)
         layout.addLayout(bottom)
+        layout.addWidget(self.export_review_btn)
         advanced_toggle = QPushButton(self._album_text('Réglages de production', 'Production settings'))
         advanced_toggle.setCheckable(True)
         layout.addWidget(advanced_toggle)
@@ -1953,6 +1957,7 @@ class AlbumStudioPage(QWidget):
             f'{len(tracks)} songs · {nstereo} stereo WAVs · {nstems} stem projects'))
         self.release_check_btn.setEnabled(bool(tracks) and not self._busy())
         self.export_masters_btn.setEnabled(bool(tracks) and not self._busy())
+        self.export_review_btn.setEnabled(not self._busy())
         self.auto_cleanup.setEnabled(not self._busy())
         self.album_eq.setEnabled(not self._busy())
         self.run_btn.setEnabled(bool(tracks) and not self._busy())
@@ -2113,6 +2118,35 @@ class AlbumStudioPage(QWidget):
                                self._album_text('Contrôle sortie', 'Release check'),
                                self._release_check_completed)
 
+    def _review_export(self):
+        if self._busy():
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self, self._album_text('Choisir le dossier des WAV exportés', 'Choose the exported WAV folder'),
+            str(self._last_export_folder or self.root))
+        if not folder:
+            return
+        from functools import partial
+        from .album_export_review import review_export
+
+        self._start_output_job(partial(review_export, folder, self.root, get_language()),
+                               self.export_review_btn.text(), self._show_export_review)
+
+    def _show_export_review(self, report, error):
+        if report is None:
+            self.progress_text.setText(error or '')
+            if not self._output_worker.stop.is_set():
+                QMessageBox.warning(self, self.export_review_btn.text(), error)
+            return
+        from .album_export_review_ui import ExportReviewDialog
+
+        self.progress.setValue(100)
+        self.progress_text.setText(self.export_review_btn.text() + ' · album_release_check.json')
+        dialog = ExportReviewDialog(report, get_language(), self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setModal(True)
+        dialog.show()
+
     def _export_album(self):
         if self._busy() or not self.project['tracks']:
             return
@@ -2157,6 +2191,7 @@ class AlbumStudioPage(QWidget):
 
         self.progress.setValue(100)
         self.progress_text.setText(self._album_text('Album exporté · ', 'Album exported · ') + folder.name)
+        self._last_export_folder = folder
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _release_check_completed(self, report, error):

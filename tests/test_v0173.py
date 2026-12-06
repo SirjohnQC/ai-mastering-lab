@@ -116,4 +116,4 @@ def test_no_automatic_start_timer_or_trigger():
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'AutoStudioPage')
     fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_continue_mastering')
     assert not any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == '_start_master' for n in ast.walk(fn))
-    assert 'QTimer.singleShot' not in ast.get_source_segment(SOURCE.read_text(), fn)
+    assert 'QTimer.singleShot' not in ast.get_source_segment(SOURCE.read_text(encoding="utf-8"), fn)

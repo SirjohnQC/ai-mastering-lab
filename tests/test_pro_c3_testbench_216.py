@@ -50,7 +50,7 @@ class BenchTests(unittest.TestCase):
                 return {'parameter_changes':[{'index':19,'text':'Off'}], 'tail_samples':0}
             result=bench_and_save(root,host=host,plugin=plugin,runner=runner)
             self.assertEqual(result['status'],'observed')
-            stored=json.loads(Path(result['report_path']).read_text())
+            stored=json.loads(Path(result['report_path']).read_text(encoding="utf-8"))
             self.assertFalse(stored['ready_to_render'])
             self.assertFalse(stored['automatic_compression_enabled'])
             self.assertTrue(Path(result['before_path']).exists())
@@ -67,6 +67,6 @@ class BenchTests(unittest.TestCase):
                 bench_and_save(root,host=host,plugin=plugin,runner=runner)
             files=list((root/'settings/pro_c3_testbench').glob('*/report.json'))
             self.assertEqual(len(files),1)
-            self.assertEqual(json.loads(files[0].read_text())['status'],'failed')
+            self.assertEqual(json.loads(files[0].read_text(encoding="utf-8"))['status'],'failed')
 
 if __name__=='__main__': unittest.main()

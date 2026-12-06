@@ -13,4 +13,4 @@ def test_one_vision_request():
     assert code.count('response = transport(endpoint, payload, timeout)') == 1
     assert 'retry_payload' not in code
 def test_version():
-    assert "APP_VERSION = '0.11.6'" in (root/'version.py').read_text()
+    assert "APP_VERSION = '0.11.6'" in (root/'version.py').read_text(encoding="utf-8")

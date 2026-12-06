@@ -4,7 +4,7 @@
 
 # FRANKENSTEM · AI Mastering Lab
 
-A local Windows studio for stem mixing, comparing alternatives, technical mastering and album preparation. The current desktop application reports **v0.28.0**. Audio processing uses Python, FFmpeg and an optional native JUCE/VST3 host; local Ollama models provide optional advice.
+A local Windows studio for stem mixing, comparing alternatives, technical mastering and album preparation. The current desktop application reports **v0.29.0**. Audio processing uses Python, FFmpeg and an optional native JUCE/VST3 host; local Ollama models provide optional advice.
 
 ## Start with the music
 
@@ -19,18 +19,20 @@ Original audio remains local. Premixes are not final masters, and passing techni
 
 ## Run the desktop app
 
+On Windows, double-click **Start FRANKENSTEM.bat**. It uses the project's virtual environment if present, or Python on PATH. For first-time setup, use the commands below.
+
 Use Python 3.10+ on Windows. From the repository root in PowerShell:
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[analysis,dev]" -r requirements-gui.txt sounddevice
+python -m pip install -e ".[analysis,dev]" -r requirements-gui.txt sounddevice Pillow
 python scripts/desktop.py
 ```
 
 Install FFmpeg and make `ffmpeg`/`ffprobe` available on PATH for mastering and audio conversion. Build the native host and configure installed, licensed plugins for the VST3 features; see [native build instructions](native/README.md). Pro-Q 4/Pro-C 3 workflows require compatible installed plugins and, for calibrated compression previews, local calibration. Ollama is optional for advice; availability of each audio operation depends on its local tools.
 
-This is a source checkout workflow. The desktop and package versions are both `0.28.0`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
+This is a source checkout workflow. The desktop and package versions are both `0.29.0`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
 
 ## Analyze, fix and learn from your ratings
 
@@ -39,6 +41,8 @@ In Compare, rate the three Original premixes from 1 to 5, save your favorite, th
 For EQ corrections, use **Analyze and propose an EQ fix**, compare Before/After, record your preference, and explicitly choose **Use this EQ version for mastering** if you want that rendered correction as the source. Read [how analysis, corrections and learning connect](docs/AI_FEEDBACK_LOOP.md), including the limits of spectrogram review and automatic cleanup.
 
 ## UI and workflow review
+
+In Album Studio, open **AI Export Review** and select the exported folder containing `tracklist.json`. The review checks those WAVs, shows tracks with failed checks first, and lets you audition flagged transitions. Ollama adds listening advice when available. The measured queue and playback also work offline.
 
 The [UI review and improvement proposal](docs/UI_FLOW_REVIEW.md) records findings, implemented improvements and the next recommended changes. This iteration adds a reusable vector logo, a clearer bilingual workflow, readable disabled actions, keyboard focus cues and scrolling for smaller displays.
 

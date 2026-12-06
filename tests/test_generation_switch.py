@@ -57,4 +57,4 @@ def test_comparison_gen1_gen2_audio_files_validate(tmp_path):
     for gen in (1, 2):
         wavs, spec = load_comparison(paths[gen])
         assert len(wavs) == 3 and spec == (48000, 2, 800)
-    assert json.loads(paths[2].read_text())['parent_comparison'] == str(paths[1])
+    assert json.loads(paths[2].read_text(encoding="utf-8"))['parent_comparison'] == str(paths[1])

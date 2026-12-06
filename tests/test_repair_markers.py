@@ -39,5 +39,5 @@ def test_roundtrip_and_csv(tmp_path):
 def test_reject_cross_source(tmp_path):
     a=tmp_path/'a.wav'; b=tmp_path/'b.wav'
     p=write_markers(tmp_path,a,[])
-    payload=json.loads(p.read_text());payload['source']=str(b.resolve());p.write_text(json.dumps(payload))
+    payload=json.loads(p.read_text(encoding="utf-8"));payload['source']=str(b.resolve());p.write_text(json.dumps(payload))
     with pytest.raises(ValueError):read_markers(tmp_path,a)
