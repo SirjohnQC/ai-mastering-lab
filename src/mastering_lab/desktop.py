@@ -173,6 +173,18 @@ class MainWindow(QMainWindow):
         self.auto_studio.attach_album_page(self.album)
         self.auto_studio.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
         self.workspace.insertTab(0, self.album, 'ALBUM')
+        from .learning_ui import LearningPage
+        self.learning=LearningPage(self.root)
+        self.workspace.insertTab(self.workspace.indexOf(self.auto_studio)+1, self.learning, 'LEARNING')
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.learning),
+            'Songs you love and the good-everywhere check.')
+        self.auto_studio.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
+        self.album.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
+        self.learning.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
+        self.learning.statusChanged.connect(self._learning_status_changed)
+        self.album.batchFinished.connect(self.learning.refresh)
+        self.auto_studio.languageChanged.connect(self._language_changed)
+        self.learning.refresh()  # constructor refresh ran before the signals were connected
         self.workspace.setCurrentWidget(self.album)
         self.workspace.setTabToolTip(self.workspace.indexOf(self.album),
             'Start here: add your songs, Auto Produce the album, then check and export.')
@@ -575,11 +587,35 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def _learning_status_changed(self, payload):
+        try:
+            self.album.set_learning_status(payload.get('tracks', {}), payload.get('next_step'))
+        except Exception as exc:  # a badge must never take the window down
+            self.statusBar().showMessage(f'LEARNING status not shown: {exc}', 6000)
+
+    def _language_changed(self, lang):
+        self.learning.set_language(lang)
+        self.album._update_learning_hint()
+
+    def _library_reference_items(self):
+        try:
+            from .learning_library import load_library
+            entries = load_library(self.root).get('entries', [])
+        except Exception:
+            return []
+        items = []
+        for e in entries:
+            if e.get('analysis') is None or not e.get('path'):
+                continue
+            items.append(('♫ '+str(e.get('title') or Path(e['path']).stem), str(e['path'])))
+        return items
+
     def refresh_files(self):
         old_source=self.source.currentData();old_ref=self.ref.currentData()
         self.source.clear();self.ref.clear()
         for p in list_audio(self.root/'sound'/'source'):self.source.addItem(p.name,str(p))
         for p in list_audio(self.root/'sound'/'ref'):self.ref.addItem(p.name,str(p))
+        for label,path in self._library_reference_items():self.ref.addItem(label,path)
         for combo,old in ((self.source,old_source),(self.ref,old_ref)):
             if old is not None:
                 for i in range(combo.count()):
@@ -741,6 +777,7 @@ class MainWindow(QMainWindow):
             self.last_position=self.ab.position_ms
 
     def closeEvent(self,event):
+        self.learning.shutdown()
         self.auto_studio.shutdown()
         self.stem_plus.shutdown()
         self.ab.close()

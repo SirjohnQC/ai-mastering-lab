@@ -1,0 +1,132 @@
+import json
+import os
+from pathlib import Path
+
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import pytest
+from PySide6.QtWidgets import QApplication
+
+from mastering_lab.learning_state import NextStep
+
+
+@pytest.fixture(scope='module')
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def window(app, tmp_path):
+    from mastering_lab.desktop import MainWindow
+    for sub in ('settings', 'sound/source', 'sound/ref', 'sound/output'):
+        (tmp_path / sub).mkdir(parents=True, exist_ok=True)
+    (tmp_path / 'settings' / 'vst_roles.json').write_text(
+        json.dumps({'setup_complete': True}), encoding='utf-8')
+    w = MainWindow(tmp_path)
+    yield w
+    w.learning.shutdown()
+    w.close()
+
+
+def tab_texts(w):
+    return [w.workspace.tabText(i) for i in range(w.workspace.count())]
+
+
+def test_learning_tab_sits_after_song(window):
+    texts = tab_texts(window)
+    assert texts[:3] == ['ALBUM', 'SONG', 'LEARNING']
+    assert texts[3:] == ['ADVANCED  ·  STEM+ Console', 'ADVANCED  ·  Reference EQ']
+    assert 'good-everywhere' in window.workspace.tabToolTip(2)
+
+
+def test_references_button_opens_learning(window):
+    window.auto_studio.references_header_button.click()
+    assert window.workspace.currentWidget() is window.learning
+
+
+def test_learning_open_album_switches_tab(window):
+    window.workspace.setCurrentWidget(window.learning)
+    window.learning.openAlbum.emit()
+    assert window.workspace.currentWidget() is window.album
+
+
+def test_album_hides_external_reference_picker(window):
+    page = window.album
+    assert page.external_ref_select.isHidden()
+    assert page.external_ref_clear.isHidden()
+    assert page.external_reference_label.isHidden()
+    assert page.album_tools_toggle.text() in ('Outils d’album', 'Album tools')
+
+
+def test_album_batch_gets_no_external_reference(window, monkeypatch):
+    from mastering_lab import album_studio_ui
+    seen = {}
+
+    class FakeWorker:
+        def __init__(self, rows, target, parent=None, **kwargs):
+            seen.update(kwargs)
+            for name in ('item', 'stage', 'done', 'finished'):
+                setattr(self, name, type('Sig', (), {'connect': lambda self, f: None})())
+
+        def start(self):
+            pass
+
+        def isRunning(self):
+            return False
+
+    monkeypatch.setattr(album_studio_ui, 'AlbumBatchWorker', FakeWorker)
+    page = window.album
+    page.project['external_reference_wav'] = str(Path('whatever.wav'))
+    page.project['tracks'] = [{'path': 'a', 'title': 'A', 'kind': 'stereo', 'status': 'waiting'}]
+    page.album_eq.setChecked(False)
+    page._run()
+    assert 'external_reference_wav' in seen and seen['external_reference_wav'] is None
+    assert page.project['external_reference_wav']  # key kept in the file
+
+
+def test_card_badge_from_status(window):
+    page = window.album
+    page.project['tracks'] = [{'path': 'a.wav', 'title': 'A', 'kind': 'stereo', 'status': 'waiting'}]
+    page.set_learning_status({'a.wav': 'pass', 'unknown.wav': 'not_yet'},
+                             NextStep('done', 'x', 'x', None, None))
+    texts = [lbl.text() for lbl in page.track_list.findChildren(__import__('PySide6.QtWidgets', fromlist=['QLabel']).QLabel)]
+    assert any('✅' in t for t in texts)
+    page.set_learning_status({'a.wav': 'not_yet'}, NextStep('x', 'x', 'x', None, None))
+    texts = [lbl.text() for lbl in page.track_list.findChildren(__import__('PySide6.QtWidgets', fromlist=['QLabel']).QLabel)]
+    assert any('⚠' in t for t in texts)
+
+
+def test_hint_shown_for_learning_steps_only(window):
+    page = window.album
+    page.set_learning_status({}, NextStep('add_songs', 'Ajoute', 'Add songs', 'add_refs', None))
+    assert page.learning_hint.isVisibleTo(page)
+    assert 'Add songs' in page.learning_hint_text.text() or 'Ajoute' in page.learning_hint_text.text()
+    page.set_learning_status({}, NextStep('go_album', 'a', 'a', 'go_album', None))
+    assert not page.learning_hint.isVisibleTo(page)
+    page.set_learning_status({}, NextStep('done', 'a', 'a', None, None))
+    assert not page.learning_hint.isVisibleTo(page)
+    page.set_learning_status({}, None)
+    assert not page.learning_hint.isVisibleTo(page)
+
+
+def test_reference_eq_lists_library_entries(app, tmp_path):
+    from mastering_lab.desktop import MainWindow
+    (tmp_path / 'settings').mkdir()
+    (tmp_path / 'settings' / 'vst_roles.json').write_text(json.dumps({'setup_complete': True}))
+    analysis = {'plain': {'spectral_shares_8': [0.125] * 8, 'crest_db': 12.0}, 'rms_dbfs': -14.0,
+                'sample_rate': 44100, 'duration_seconds': 200.0}
+    entries = [{'path': str(tmp_path / 'x.mp3'), 'title': 'Loved', 'signature': 's', 'analysis': analysis, 'error': ''},
+               {'path': str(tmp_path / 'y.mp3'), 'title': 'Broken', 'signature': 's', 'analysis': None, 'error': 'bad'}]
+    (tmp_path / 'settings' / 'reference_library.json').write_text(
+        json.dumps({'schema': 2, 'entries': entries, 'album_targets': []}), encoding='utf-8')
+    w = MainWindow(tmp_path)
+    try:
+        labels = [w.ref.itemText(i) for i in range(w.ref.count())]
+        assert '♫ Loved' in labels and '♫ Broken' not in labels
+    finally:
+        w.learning.shutdown()
+        w.close()
+
+
+def test_version_is_0_30_0():
+    from mastering_lab.version import APP_VERSION
+    assert APP_VERSION == '0.30.0'

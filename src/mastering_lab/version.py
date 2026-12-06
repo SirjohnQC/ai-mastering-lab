@@ -1,5 +1,5 @@
 """Application version metadata."""
-APP_VERSION = '0.29.1'
+APP_VERSION = '0.30.0'
 VERSION = APP_VERSION
 
 def window_title() -> str:

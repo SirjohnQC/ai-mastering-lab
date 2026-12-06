@@ -207,6 +207,8 @@ class AutoStudioPage(QWidget):
     openAdvanced = Signal()
     openMastering = Signal(str)
     openAlbum = Signal()
+    openLearning = Signal()
+    languageChanged = Signal(str)
 
     def __init__(self, root: Path, stems, parent=None):
         super().__init__(parent)
@@ -964,6 +966,7 @@ class AutoStudioPage(QWidget):
         self._language = language
         set_language(language)
         self._apply_language()
+        self.languageChanged.emit(language)
 
     def _apply_language(self):
         """Translate main Auto Studio controls without restarting audio."""
@@ -1054,15 +1057,8 @@ class AutoStudioPage(QWidget):
             self._language, 'options_open' if show else 'options_closed'))
 
     def _open_references(self):
-        if not self._can_change_music():
-            return
-        from .reference_learning_ui import ReferenceLibraryDialog
-        dialog = ReferenceLibraryDialog(self.root, self)
-        dialog.exec()
-        if self._report and self._player and self.stack.currentIndex() == 2:
-            # Re-evaluate existing three mixes after reference changes.
-            self._clear_ai_decision()
-            self._start_ai_evaluation(self._player.paths)
+        # References now live in the LEARNING tab.
+        self.openLearning.emit()
 
     def attach_album_page(self, page):
         """Use an Album page that lives in its own window tab (the home tab)."""
