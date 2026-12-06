@@ -268,3 +268,124 @@ def test_close_event_shuts_down_workers(tmp_path):
     page.show()
     page.close()
     assert page._closed
+
+
+class FakePlayer:
+    def __init__(self):
+        self.pair, self.playing, self.current, self.closed = None, False, None, False
+
+    def load(self, pair):
+        self.pair, self.playing, self.current = pair, False, None
+
+    def play(self, source):
+        self.current, self.playing = source, True
+
+    def pause(self):
+        self.playing = False
+
+    def stop(self):
+        self.playing = False
+
+    def close(self):
+        self.closed = True
+
+
+def car_page(tmp_path, monkeypatch, entries=None, targets=()):
+    for name in ('ref_a.wav', 'ref_b.wav'):
+        sf.write(str(tmp_path / name), np.zeros((100, 2), dtype=np.float32), 22050)
+    if entries is None:
+        entries = [{'path': str(tmp_path / n), 'title': n, 'signature': 'x', 'bitrate_kbps': None,
+                    'low_bitrate': False, 'analysis': ANALYSIS, 'error': ''} for n in ('ref_a.wav', 'ref_b.wav')]
+    write_library(tmp_path, entries, targets)
+    track, _ = write_album(tmp_path)
+    calls, player = [], FakePlayer()
+
+    def fake_prepare(song, reference, settings, cache_dir, **kw):
+        calls.append((Path(song).name, None if reference is None else Path(reference).name, Path(cache_dir)))
+        pair = {'song': Path('s.wav')}
+        if reference is not None:
+            pair['reference'] = Path('r.wav')
+        return pair
+    monkeypatch.setattr(learning_ui, 'prepare_car_pair', fake_prepare)
+    monkeypatch.setattr(learning_ui, 'needs_analysis', lambda entry: False)
+    page = LearningPage(tmp_path, threaded=False)
+    page.set_language('en')
+    page._player_factory = lambda: player
+    return page, page.blocks[track['path']], calls, player
+
+
+def test_car_buttons_hear_flip_and_toggle(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    assert block.hear_button.isEnabled() and block.ref_button.isEnabled()
+    block.hear_button.click()
+    assert player.current == 'song' and player.playing
+    assert calls == [('song1_master.wav', 'ref_a.wav', tmp_path / 'output' / 'learning_cache')]
+    block.ref_button.click()
+    assert player.current == 'reference' and player.playing
+    assert len(calls) == 1  # flipped without preparing again
+    block.ref_button.click()
+    assert not player.playing  # clicking the playing source pauses
+    page.close()
+
+
+def test_car_reference_defaults_to_ticked_target_and_dropdown_changes_it(tmp_path, monkeypatch):
+    entries = [{'path': str(tmp_path / n), 'title': n, 'signature': 'x', 'bitrate_kbps': None,
+                'low_bitrate': False, 'analysis': ANALYSIS, 'error': ''} for n in ('ref_a.wav', 'ref_b.wav')]
+    page, block, calls, player = car_page(tmp_path, monkeypatch, entries, targets=[entries[1]['path']])
+    assert page.ref_combo.count() == 2
+    block.hear_button.click()
+    assert calls[-1][1] == 'ref_b.wav'
+    page.ref_combo.setCurrentIndex(0)
+    block.hear_button.click()
+    assert calls[-1][1] == 'ref_a.wav'
+    page.close()
+
+
+def test_car_without_reference_disables_reference_button(tmp_path, monkeypatch):
+    entries = [{'path': str(tmp_path / 'ref_a.wav'), 'title': 'a', 'signature': 'x', 'bitrate_kbps': None,
+                'low_bitrate': False, 'analysis': None, 'error': ''}]
+    monkeypatch.setattr(learning_ui, 'analyze_entry', lambda entry, settings: {**entry, 'analysis': None})
+    page, block, calls, player = car_page(tmp_path, monkeypatch, entries)
+    assert not block.ref_button.isEnabled() and block.ref_button.toolTip()
+    assert block.hear_button.isEnabled()
+    block.hear_button.click()
+    assert calls[-1][1] is None and player.current == 'song'
+    page.close()
+
+
+def test_car_failure_is_explained_and_buttons_recover(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+
+    def boom(*a, **k):
+        raise ValueError('cannot decode')
+    monkeypatch.setattr(learning_ui, 'prepare_car_pair', boom)
+    block.hear_button.click()
+    assert 'cannot decode' in page.error_label.text() and block.hear_button.isEnabled()
+    assert player.current is None
+    page.close()
+
+
+def test_shutdown_stops_car_player(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    block.hear_button.click()
+    page.shutdown()
+    assert not player.playing and player.closed
+    block.ref_button.click()  # ignored after shutdown
+    assert len(calls) == 1
+    page.close()
+
+
+def test_threaded_car_prepare_plays_and_shuts_down(tmp_path, monkeypatch):
+    import time
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    page.threaded = True
+    block.hear_button.click()
+    assert not block.hear_button.isEnabled() and 'Preparing' in block.hear_button.toolTip()
+    assert 'Preparing car listen' in page.car_status.text()
+    deadline = time.monotonic() + 10
+    while player.current is None and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert player.current == 'song' and block.hear_button.isEnabled()
+    page.shutdown()
+    page.close()

@@ -1,0 +1,134 @@
+"""Hear a song, and a reference, through the simulated car: one loudness-matched excerpt pair."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import resample_poly
+
+from .learning_audio import file_signature, load_audio
+from .learning_simulate import simulate
+from .live_ab import LiveAB
+
+
+def loudest_start(audio: np.ndarray, rate: int, seconds: float) -> int:
+    """First sample of the loudest `seconds` window (per-second energy, whole-second steps)."""
+    window = max(1, int(round(seconds)))
+    total = len(audio) // rate
+    if total <= window:
+        return 0
+    mono = audio[:total * rate].astype(np.float64).mean(axis=1)
+    energy = (mono.reshape(total, rate) ** 2).mean(axis=1)
+    sums = np.convolve(energy, np.ones(window), mode='valid')
+    return int(np.argmax(sums)) * rate
+
+
+def _loudness(audio: np.ndarray, rate: int) -> float:
+    """Integrated LUFS; RMS dBFS when pyloudnorm cannot measure (too short or silent)."""
+    try:
+        import pyloudnorm as pyln
+        value = float(pyln.Meter(rate).integrated_loudness(audio.astype(np.float64)))
+        if math.isfinite(value):
+            return value
+    except Exception:
+        pass
+    rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if len(audio) else 0.0
+    return 20 * math.log10(max(rms, 1e-9))
+
+
+def _resample(audio: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:
+    if from_rate == to_rate:
+        return audio
+    g = math.gcd(from_rate, to_rate)
+    return resample_poly(audio, to_rate // g, from_rate // g, axis=0).astype(np.float32)
+
+
+def _cache_key(paths: list, seconds: float, settings: dict) -> str:
+    parts = [file_signature(p) if p is not None else 'none' for p in paths]
+    parts += [repr(float(seconds)), json.dumps(settings.get('car', settings), sort_keys=True)]
+    return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()[:24]
+
+
+def _write(path: Path, audio: np.ndarray, rate: int) -> None:
+    tmp = path.with_name(path.name + '.part')
+    sf.write(str(tmp), audio, rate, subtype='FLOAT', format='WAV')
+    os.replace(tmp, path)
+
+
+def prepare_car_pair(song_master, reference, settings: dict, cache_dir, *, seconds: float = 60.0) -> dict:
+    """Excerpt, car-simulate and loudness-match the song and the reference.
+
+    Returns {'song': wav, 'reference': wav}; with reference=None only {'song': wav}.
+    The excerpt is the song's loudest `seconds`; the reference starts at the same relative position.
+    Both come out at the song's sample rate and with the same length. The louder one is
+    attenuated to the quieter (after simulation). Cached by file signatures, seconds and car settings.
+    """
+    cache = Path(cache_dir)
+    cache.mkdir(parents=True, exist_ok=True)
+    key = _cache_key([song_master, reference], seconds, settings)
+    out = {'song': cache / f'{key}_song.wav'}
+    if reference is not None:
+        out['reference'] = cache / f'{key}_reference.wav'
+    if all(p.exists() for p in out.values()):
+        return out
+
+    song, rate = load_audio(song_master)
+    start = loudest_start(song, rate, seconds)
+    length = min(len(song) - start, int(round(seconds * rate)))
+    excerpt = song[start:start + length]
+    ref_excerpt = None
+    if reference is not None:
+        ref, ref_rate = load_audio(reference)
+        ref_len = min(len(ref), int(round(seconds * ref_rate)))
+        ref_start = int(len(ref) * start / len(song))
+        ref_start = max(0, min(ref_start, len(ref) - ref_len))
+        ref_excerpt = _resample(ref[ref_start:ref_start + ref_len], ref_rate, rate)
+        length = min(length, len(ref_excerpt))
+        excerpt, ref_excerpt = excerpt[:length], ref_excerpt[:length]
+    heard = {'song': simulate(excerpt, rate, 'car', settings, noise=True)}
+    if ref_excerpt is not None:
+        heard['reference'] = simulate(ref_excerpt, rate, 'car', settings, noise=True)
+        levels = {name: _loudness(a, rate) for name, a in heard.items()}
+        quiet = min(levels.values())
+        for name, audio in heard.items():
+            heard[name] = (audio * np.float32(10 ** ((quiet - levels[name]) / 20))).astype(np.float32)
+    for name, audio in heard.items():
+        _write(out[name], audio, rate)
+    return out
+
+
+class CarPlayer:
+    """Thin wrapper over LiveAB: flipping song/reference keeps the playback position."""
+
+    def __init__(self, ab=None):
+        self.ab = ab if ab is not None else LiveAB()
+
+    def load(self, pair: dict) -> None:
+        self.ab.load({name: Path(p) for name, p in pair.items()})
+
+    @property
+    def playing(self) -> bool:
+        return bool(self.ab.playing)
+
+    @property
+    def current(self):
+        return self.ab.selected
+
+    def play(self, source: str) -> None:
+        self.ab.choose(source)
+        self.ab.play()
+
+    def pause(self) -> None:
+        self.ab.pause()
+
+    def stop(self) -> None:
+        self.ab.stop()
+
+    def close(self) -> None:
+        self.ab.stop()
+        self.ab.close()

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import copy
+import json
 import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .album_project import load_project
@@ -14,9 +15,11 @@ from .learning_audio import file_sha256, file_signature
 from .learning_check import REASON_TEXT, apply_ratings, check_song
 from .learning_library import (_key, add_paths, analyze_entry, load_library, needs_analysis,
                                remove_path, save_library, set_target)
+from .learning_player import CarPlayer, prepare_car_pair
 from .learning_simulate import DEFAULT_SETTINGS, load_settings
 from .learning_state import (NextStep, check_for, load_state, next_step, ratings_for, save_state,
                              set_rating, store_check)
+from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
 from .ui_language import get_language
 
 GREEN, ORANGE, RED, MUTED, ACCENT = '#a6e2bd', '#f2bb8d', '#ff9f9f', '#b3b9c8', '#a99bff'
@@ -28,95 +31,6 @@ STYLE = ('QFrame#learningCard {background:#1b1d29;border:1px solid #3a3d50;borde
          'QPushButton#learningLink {border:none;background:transparent;color:#c5b8ff;'
          'text-decoration:underline}')
 HIGHLIGHT = f'QFrame#learningRateRow {{border:2px solid {ACCENT};border-radius:6px}}'
-
-TEXT = {
-    'title': ('APPRENTISSAGE', 'LEARNING'),
-    'intro': ('Tes chansons doivent bien sonner partout : casque, écouteurs, auto et téléphone.',
-              'Your songs should sound good everywhere: headphones, earbuds, car and phone.'),
-    'step1': ('① Chansons que tu aimes', '① Songs you love'),
-    'step2': ('② Cible de l’album', '② Album target'),
-    'step3': ('③ Vérification', '③ Check'),
-    'step4': ('④ Tes oreilles', '④ Your ears'),
-    'next': ('PROCHAINE ÉTAPE', 'NEXT STEP'),
-    'skip': ('Utiliser toute la bibliothèque', 'Use whole library'),
-    'library_hint': ('Glisse des MP3, FLAC ou WAV ici. Coche une chanson pour en faire une cible de cet album.',
-                     'Drag MP3, FLAC or WAV files here. Tick a song to make it a target for this album.'),
-    'add': ('Ajouter des chansons…', 'Add songs…'),
-    'remove': ('Retirer', 'Remove'),
-    'pick_title': ('Choisis des chansons que tu aimes', 'Choose songs you love'),
-    'analyzing': ('Analyse de {n} sur {total}… tu peux continuer à travailler.',
-                  'Analyzing {n} of {total}… you can keep working.'),
-    'nothing_added': ('Aucun fichier ajouté : seuls les MP3, FLAC et WAV sont acceptés, une seule fois chacun.',
-                      'Nothing added: only MP3, FLAC and WAV files are accepted, each one once.'),
-    'pending': ('en attente d’analyse', 'waiting for analysis'),
-    'low_bitrate': ('⚠ MP3 de faible qualité (128 kbps ou moins) : les aigus au-dessus de 16 kHz sont ignorés. '
-                    'Une copie de meilleure qualité serait plus fiable.',
-                    '⚠ low-quality MP3 (128 kbps or less): highs above 16 kHz are ignored. '
-                    'A better-quality copy would be more reliable.'),
-    'unreadable': ('⚠ illisible ({error}) : retire-la ou remplace le fichier.',
-                   '⚠ can’t read it ({error}): remove it or replace the file.'),
-    'check_title': ('③ / ④ Bon partout ?', '③ / ④ Good everywhere?'),
-    'run_check': ('Lancer la vérification', 'Run check'),
-    'checking': ('Vérification de {n} sur {total}… ensuite, écoute et note chaque chanson.',
-                 'Checking {n} of {total}… next, listen to and rate each song.'),
-    'check_failed': ('La vérification de « {title} » a échoué ({error}). Produis-la à nouveau, puis relance.',
-                     'The check of “{title}” failed ({error}). Produce it again, then run the check again.'),
-    'no_tracks': ('Aucune chanson dans l’album pour l’instant : ajoute-les sur l’onglet ALBUM.',
-                  'No songs in the album yet: add them on the ALBUM tab.'),
-    'song': ('CHANSON {n} — « {title} »', 'SONG {n} — “{title}”'),
-    'pass': ('✅ BONNE PARTOUT', '✅ GOOD EVERYWHERE'),
-    'not_yet': ('⚠ PAS ENCORE', '⚠ NOT YET'),
-    'incomplete': ('… pas encore de verdict', '… no verdict yet'),
-    'unchecked': ('pas encore vérifiée', 'not checked yet'),
-    'unproduced': ('pas encore produite', 'not produced yet'),
-    'unproduced_detail': ('Produis l’album sur l’onglet ALBUM, puis reviens ici.',
-                          'Produce the album on the ALBUM tab, then come back here.'),
-    'missing_master': ('Le master est introuvable : produis cette chanson à nouveau sur l’onglet ALBUM.',
-                       'The master file is missing: produce this song again on the ALBUM tab.'),
-    'headphones': ('Casque', 'Headphones'),
-    'earbuds': ('Écouteurs', 'Earbuds'),
-    'rate_headphones': ('écoute au casque, puis note', 'listen on headphones, then rate'),
-    'rate_earbuds': ('écoute aux écouteurs, puis note', 'listen on earbuds, then rate'),
-    'low_rating': ('⚠ moins de {n} étoiles : ajuste le mix, produis à nouveau et réécoute.',
-                   '⚠ under {n} stars: adjust the mix, produce again and listen again.'),
-    'car': ('Auto (sim.)', 'Car (sim)'),
-    'car_values': ('voix {vocal} · aigus durs {harsh} · basses {bass}',
-                   'vocal {vocal} · harsh {harsh} · bass {bass}'),
-    'car_no_vocal': ('voix non vérifiable', 'can’t check the vocal'),
-    'run_first': ('lance la vérification pour voir ce résultat', 'run the check to see this'),
-    'mono': ('Mono', 'Mono'),
-    'phone_sim': ('Téléphone (sim.)', 'Phone (sim)'),
-    'earbuds_sim': ('Écouteurs (sim.)', 'Earbuds (sim)'),
-    'note_none': ('rien à signaler', 'nothing to report'),
-    'note': ('note', 'note'),
-    'hear': ('▶ écouter', '▶ hear it'),
-    'reference': ('▶ référence', '▶ reference'),
-    'soon': ('L’écoute à travers l’auto arrive bientôt.', 'Listening through the car is coming soon.'),
-    'library_broken': ('Le fichier de la bibliothèque est illisible ({error}). Répare ou supprime '
-                       'settings/reference_library.json, puis rouvre cet onglet.',
-                       'The library file can’t be read ({error}). Fix or delete '
-                       'settings/reference_library.json, then reopen this tab.'),
-    'album_broken': ('Le projet album est illisible ({error}). Ouvre l’onglet ALBUM pour le vérifier.',
-                     'The album project can’t be read ({error}). Open the ALBUM tab to check it.'),
-    'settings_broken': ('Réglages de vérification illisibles ({error}) : valeurs par défaut utilisées.',
-                        'Check settings can’t be read ({error}): defaults are used.'),
-    'save_failed': ('Impossible d’enregistrer ({error}). Vérifie le dossier settings.',
-                    'Could not save ({error}). Check the settings folder.'),
-    'checking_step': ('Vérification en cours ({n} sur {total})… attends la fin, puis écoute et note.',
-                      'Checking ({n} of {total})… wait for it to finish, then listen and rate.'),
-}
-ACTIONS = {
-    'add_songs': ('Ajouter des chansons…', 'Add songs…'),
-    'tick_targets': ('Choisir les cibles ↓', 'Choose targets ↓'),
-    'go_album': ('Aller à ALBUM', 'Go to ALBUM'),
-    'reproduce': ('Aller à ALBUM pour produire à nouveau', 'Go to ALBUM to produce again'),
-    'add_stems': ('Aller à ALBUM pour ajouter les stems', 'Go to ALBUM to add stems'),
-    'no_vocal_stem': ('Aller à ALBUM', 'Go to ALBUM'),
-    'run_check': ('Lancer la vérification', 'Run check'),
-    'play_rate': ('★ Noter cette chanson ↓', '★ Rate this song ↓'),
-    'hear_car': ('▶ Voir le résultat auto ↓', '▶ Show the car result ↓'),
-}
-ALBUM_ACTIONS = {'go_album', 'reproduce', 'add_stems', 'no_vocal_stem'}
 
 
 def _pick(lang: str, pair: tuple[str, str]) -> str:
@@ -183,6 +97,25 @@ class CheckWorker(QThread):
         self.done.emit()
 
 
+class CarPairWorker(QThread):
+    """Prepares the car-simulated excerpt pair; the page loads and plays it on the GUI thread."""
+    done = Signal(str, str, object, str)  # track path, wanted source, pair or None, error
+
+    def __init__(self, track_path, source, song, reference, settings, cache_dir, parent=None):
+        super().__init__(parent)
+        self.args = (track_path, source, song, reference, settings, cache_dir)
+        self.stop = threading.Event()
+
+    def run(self):
+        track_path, source, song, reference, settings, cache_dir = self.args
+        try:
+            pair, error = prepare_car_pair(song, reference, settings, cache_dir), ''
+        except Exception as exc:  # unreadable file, missing FFmpeg, disk full...
+            pair, error = None, str(exc) or type(exc).__name__
+        if not self.stop.is_set():
+            self.done.emit(track_path, source, pair, error)
+
+
 class _TrackBlock(QFrame):
     def __init__(self, page: 'LearningPage', track: dict, number: int):
         super().__init__()
@@ -230,6 +163,8 @@ class _TrackBlock(QFrame):
         self.car_label.setWordWrap(True)
         car.addWidget(self.car_label, 1)
         self.hear_button, self.ref_button = QPushButton(), QPushButton()
+        self.hear_button.clicked.connect(lambda: page._car_click(track['path'], 'song'))
+        self.ref_button.clicked.connect(lambda: page._car_click(track['path'], 'reference'))
         for b in (self.hear_button, self.ref_button):
             b.setEnabled(False)
             car.addWidget(b, 0, Qt.AlignTop)
@@ -273,10 +208,6 @@ class _TrackBlock(QFrame):
                 text, color = _t(lang, 'low_rating', n=pass_stars), ORANGE
             self.rate_states[system].setText(text)
             self.rate_states[system].setStyleSheet(f'color:{color}')
-        self.hear_button.setText(_t(lang, 'hear'))
-        self.ref_button.setText(_t(lang, 'reference'))
-        for b in (self.hear_button, self.ref_button):
-            b.setToolTip(_t(lang, 'soon'))
         sep = ' : ' if lang == 'fr' else ': '
         if verdict is None:
             self.car_label.setText(f'{_t(lang, "car")}{sep}{_t(lang, "run_first")}')
@@ -326,6 +257,13 @@ class LearningPage(QWidget):
         self._message = self._message_library = ''
         self._check_errors: list[tuple[str, str]] = []
         self._library_ok = True
+        self._car_worker = self._car_player = None
+        self._car_pending = None
+        self._car_loaded = None  # key of the pair now in the player
+        self._car_preparing = False
+        self._car_error = ''
+        self._ref_choice = None  # path picked in the dropdown
+        self._player_factory = CarPlayer
         self._building = False
         self._closed = False  # after shutdown(): no new workers, late signals ignored
         app = QApplication.instance()
@@ -420,6 +358,17 @@ class LearningPage(QWidget):
         layout.addWidget(lib_card)
 
         layout.addWidget(self._label('check_title', 'font-size:16px;font-weight:700'))
+        ref_row = QHBoxLayout()
+        ref_row.addWidget(self._label('car_ref_label', f'color:{MUTED}'))
+        self.ref_combo = QComboBox()
+        self.ref_combo.setMinimumWidth(260)
+        self.ref_combo.currentIndexChanged.connect(self._on_ref_changed)
+        ref_row.addWidget(self.ref_combo)
+        self.car_status = QLabel()
+        self.car_status.setStyleSheet(f'color:{ACCENT}')
+        ref_row.addWidget(self.car_status)
+        ref_row.addStretch()
+        layout.addLayout(ref_row)
         self.no_tracks_label = self._label('no_tracks', f'color:{MUTED}')
         layout.addWidget(self.no_tracks_label)
         self.blocks_layout = QVBoxLayout()
@@ -520,6 +469,8 @@ class LearningPage(QWidget):
         self._render_analysis_text()
         self._render_blocks()
         errors = [_t(lang, key, error=err) for key, err in self._errors]
+        if self._car_error:
+            errors.append(_t(lang, 'car_failed', error=self._car_error))
         if self._message:
             errors.append(self._message)
         self.error_label.setText('\n'.join(errors))
@@ -611,6 +562,108 @@ class LearningPage(QWidget):
             self.blocks[track['path']].update_view(
                 self.lang, h, self._current_check(track['path']),
                 ratings_for(self.state, track['path'], h), pass_stars)
+        self._render_car_controls()
+
+    def _analyzed(self) -> list[dict]:
+        return [e for e in self.library.get('entries', [])
+                if e.get('analysis') is not None and not e.get('error')]
+
+    def _car_reference(self) -> str | None:
+        """Dropdown choice, else the first ticked analyzed target, else the first analyzed entry."""
+        analyzed = self._analyzed()
+        if not analyzed:
+            return None
+        paths = [e['path'] for e in analyzed]
+        if self._ref_choice in paths:
+            return self._ref_choice
+        targets = {_key(p) for p in self.library.get('album_targets', [])}
+        return next((p for p in paths if _key(p) in targets), paths[0])
+
+    def _render_car_controls(self):
+        lang, analyzed = self.lang, self._analyzed()
+        current = self._car_reference()
+        self.ref_combo.blockSignals(True)
+        self.ref_combo.clear()
+        for entry in analyzed:
+            self.ref_combo.addItem(entry.get('title') or Path(entry['path']).stem, entry['path'])
+            if entry['path'] == current:
+                self.ref_combo.setCurrentIndex(self.ref_combo.count() - 1)
+        self.ref_combo.blockSignals(False)
+        self.ref_combo.setVisible(bool(analyzed))
+        self.car_status.setText(_t(lang, 'car_preparing') if self._car_preparing else '')
+        playing = self._car_player is not None and self._car_player.playing
+        now = self._car_player.current if playing else None
+        busy = self._car_preparing or self._closed
+        for block in self.blocks.values():
+            for button, source, text, tip in ((block.hear_button, 'song', 'hear', 'car_hear_tip'),
+                                              (block.ref_button, 'reference', 'reference', 'car_ref_tip')):
+                playing_this = now == source and self._car_loaded and self._car_loaded[0] == block.track['path']
+                label = _t(lang, text)
+                button.setText(('⏸' + label[1:]) if playing_this and label.startswith('▶') else label)
+                enabled = not busy and (source == 'song' or current is not None)
+                button.setEnabled(enabled)
+                button.setToolTip(_t(lang, 'car_preparing' if self._car_preparing else
+                                     'car_no_reference' if source == 'reference' and current is None else tip))
+
+    def _on_ref_changed(self, _index):
+        self._ref_choice = self.ref_combo.currentData()
+
+    # ---- car listening ---------------------------------------------------
+    def _car_click(self, track_path, source):
+        if self._closed or self._car_preparing:
+            return
+        track = next((t for t in self.project.get('tracks', []) if t['path'] == track_path), None)
+        master = (track or {}).get('result', {}).get('file')
+        reference = self._car_reference()  # None: the song is heard alone
+        if not master or (source == 'reference' and reference is None):
+            return
+        self._car_error = ''
+        try:
+            key = (track_path, file_signature(master), reference,
+                   file_signature(reference) if reference else '',
+                   json.dumps(self.settings, sort_keys=True))
+        except OSError as exc:
+            self._car_error = str(exc)
+            self._update(library=False, emit=False)
+            return
+        if self._car_loaded == key and self._car_player is not None:
+            self._car_play(source)
+            return
+        worker = CarPairWorker(track_path, source, master, reference, copy.deepcopy(self.settings),
+                               self.root / 'output' / 'learning_cache', self)
+        worker.done.connect(self._on_car_ready)  # bound method: runs on the GUI thread
+        self._car_worker, self._car_preparing, self._car_pending = worker, True, key
+        self._update(library=False, emit=False)
+        self._launch(worker)
+
+    def _on_car_ready(self, track_path, source, pair, error):
+        key = self._car_pending
+        self._car_worker, self._car_preparing = None, False
+        if self._closed:
+            return
+        if pair is not None:
+            try:
+                if self._car_player is None:
+                    self._car_player = self._player_factory()
+                self._car_player.load(pair)
+                self._car_loaded = key
+                self._car_play(source)
+                return
+            except Exception as exc:  # no audio device, unreadable cache file...
+                error = str(exc) or type(exc).__name__
+        self._car_error = error
+        self._update(library=False, emit=False)
+
+    def _car_play(self, source):
+        try:
+            player = self._car_player
+            if player.playing and player.current == source:
+                player.pause()  # clicking the playing source pauses; the other one flips in place
+            else:
+                player.play(source)
+        except Exception as exc:
+            self._car_error = str(exc) or type(exc).__name__
+        self._update(library=False, emit=False)
 
     # ---- actions ------------------------------------------------------
     def set_language(self, lang: str):
@@ -823,6 +876,12 @@ class LearningPage(QWidget):
     def shutdown(self):
         """Stop background work for good and wait for it. Safe to call more than once."""
         self._closed = True
+        if self._car_player is not None:
+            try:
+                self._car_player.stop()
+                self._car_player.close()
+            except Exception:
+                pass
         for worker in self.findChildren(QThread):
             worker.stop.set()
             worker.wait()
