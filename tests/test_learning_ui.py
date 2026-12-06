@@ -389,3 +389,39 @@ def test_threaded_car_prepare_plays_and_shuts_down(tmp_path, monkeypatch):
     assert player.current == 'song' and block.hear_button.isEnabled()
     page.shutdown()
     page.close()
+
+
+def test_car_buttons_disabled_without_master(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    (tmp_path / 'song1_master.wav').unlink()
+    page.refresh()
+    block = next(iter(page.blocks.values()))
+    assert not block.hear_button.isEnabled() and not block.ref_button.isEnabled()
+    assert 'ALBUM' in block.hear_button.toolTip()
+    page.close()
+
+
+def test_failed_load_is_not_reused_and_is_explained(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    block.hear_button.click()
+    assert page._car_loaded is not None
+    page.refresh()
+    orig = player.load
+    player.load = lambda pair: (_ for _ in ()).throw(RuntimeError('device gone'))
+    page._car_loaded = None  # force a new load
+    block.ref_button.click()
+    assert page._car_loaded is None and 'device gone' in page.error_label.text()
+    player.load = orig
+    block.ref_button.click()
+    assert len(calls) == 3 and player.current == 'reference'
+    page.close()
+
+
+def test_label_refreshes_when_playback_ends(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    block.hear_button.click()
+    assert block.hear_button.text().startswith('⏸') and page._car_timer.isActive()
+    player.playing = False  # track ended on its own
+    page._poll_car()
+    assert block.hear_button.text().startswith('▶') and not page._car_timer.isActive()
+    page.close()

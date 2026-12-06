@@ -71,6 +71,8 @@ TEXT = {
     'car_no_reference': ('Pas de référence analysée : ajoute et analyse une chanson que tu aimes (étape ①), '
                          'puis reviens ici.',
                          'No analyzed reference: add and analyze a song you love (step ①), then come back.'),
+    'car_no_master': ('Pas de master pour cette chanson : produis-la sur l’onglet ALBUM, puis reviens écouter.',
+                      'No master for this song: produce it on the ALBUM tab, then come back to listen.'),
     'car_failed': ('L’écoute auto a échoué ({error}). Vérifie le fichier et ta sortie audio, puis réessaie.',
                    'Car listening failed ({error}). Check the file and your audio output, then try again.'),
     'library_broken': ('Le fichier de la bibliothèque est illisible ({error}). Répare ou supprime '

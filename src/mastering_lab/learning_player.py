@@ -28,6 +28,9 @@ def loudest_start(audio: np.ndarray, rate: int, seconds: float) -> int:
     return int(np.argmax(sums)) * rate
 
 
+SILENCE_FLOOR = -70.0  # below this a source is treated as silent: never match against it
+
+
 def _loudness(audio: np.ndarray, rate: int) -> float:
     """Integrated LUFS; RMS dBFS when pyloudnorm cannot measure (too short or silent)."""
     try:
@@ -96,6 +99,8 @@ def prepare_car_pair(song_master, reference, settings: dict, cache_dir, *, secon
         levels = {name: _loudness(a, rate) for name, a in heard.items()}
         quiet = min(levels.values())
         for name, audio in heard.items():
+            if quiet < SILENCE_FLOOR:
+                break  # one side is (near) silent: matching would mute the other
             heard[name] = (audio * np.float32(10 ** ((quiet - levels[name]) / 20))).astype(np.float32)
     for name, audio in heard.items():
         _write(out[name], audio, rate)

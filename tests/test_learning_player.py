@@ -112,3 +112,12 @@ def test_car_player_flips_without_restarting():
     assert not player.playing
     player.close()
     assert ab.closed
+
+
+def test_silent_reference_does_not_mute_the_song(tmp_path):
+    song, ref = tmp_path / 'song.wav', tmp_path / 'ref.wav'
+    sf.write(str(song), tone(10, 22050, 0.3), 22050)
+    sf.write(str(ref), tone(10, 22050, 2e-5, 300.0), 22050)  # near-silent
+    pair = prepare_car_pair(song, ref, DEFAULT_SETTINGS, tmp_path / 'cache')
+    a, _ = sf.read(str(pair['song']))
+    assert np.sqrt(np.mean(a ** 2)) > 0.05

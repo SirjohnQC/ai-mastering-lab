@@ -6,7 +6,7 @@ import json
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
@@ -264,6 +264,9 @@ class LearningPage(QWidget):
         self._car_error = ''
         self._ref_choice = None  # path picked in the dropdown
         self._player_factory = CarPlayer
+        self._car_timer = QTimer(self)
+        self._car_timer.setInterval(500)
+        self._car_timer.timeout.connect(self._poll_car)
         self._building = False
         self._closed = False  # after shutdown(): no new workers, late signals ignored
         app = QApplication.instance()
@@ -600,9 +603,11 @@ class LearningPage(QWidget):
                 playing_this = now == source and self._car_loaded and self._car_loaded[0] == block.track['path']
                 label = _t(lang, text)
                 button.setText(('⏸' + label[1:]) if playing_this and label.startswith('▶') else label)
-                enabled = not busy and (source == 'song' or current is not None)
-                button.setEnabled(enabled)
+                master = (block.track.get('result') or {}).get('file')
+                has_master = block.track.get('status') == 'qc_pass' and bool(master) and Path(master).is_file()
+                button.setEnabled(not busy and has_master and (source == 'song' or current is not None))
                 button.setToolTip(_t(lang, 'car_preparing' if self._car_preparing else
+                                     'car_no_master' if not has_master else
                                      'car_no_reference' if source == 'reference' and current is None else tip))
 
     def _on_ref_changed(self, _index):
@@ -642,6 +647,7 @@ class LearningPage(QWidget):
         if self._closed:
             return
         if pair is not None:
+            self._car_loaded = None  # a failed load leaves the player unusable: never reuse it
             try:
                 if self._car_player is None:
                     self._car_player = self._player_factory()
@@ -663,7 +669,15 @@ class LearningPage(QWidget):
                 player.play(source)
         except Exception as exc:
             self._car_error = str(exc) or type(exc).__name__
+        if self._car_player.playing:
+            self._car_timer.start()
         self._update(library=False, emit=False)
+
+    def _poll_car(self):
+        if self._closed or self._car_player is None or not self._car_player.playing:
+            self._car_timer.stop()  # playback ended (or paused): refresh the button labels once
+            if not self._closed:
+                self._update(library=False, emit=False)
 
     # ---- actions ------------------------------------------------------
     def set_language(self, lang: str):
@@ -876,6 +890,7 @@ class LearningPage(QWidget):
     def shutdown(self):
         """Stop background work for good and wait for it. Safe to call more than once."""
         self._closed = True
+        self._car_timer.stop()
         if self._car_player is not None:
             try:
                 self._car_player.stop()
