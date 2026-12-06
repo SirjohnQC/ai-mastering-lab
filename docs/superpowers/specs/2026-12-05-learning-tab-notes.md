@@ -1,6 +1,6 @@
 # Learning tab: brainstorm notes (IN PROGRESS, not an approved design)
 
-Status: still being discussed with the owner. Next step: lay out the build approaches, write the design doc and get it approved, then plan.
+Status: superseded for project 1 by `2026-12-06-learning-tab-project1-design.md` (decisions: option c for references; three projects in order; no vocal separation, own stems only).
 
 ## Why (owner's words, summarized)
 - Songs are made on a Suno paid plan; beats, lyrics and voice are the owner's own. Suno amplifies them to "studio album" sound.
