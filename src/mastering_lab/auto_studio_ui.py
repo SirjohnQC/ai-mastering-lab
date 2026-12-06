@@ -206,6 +206,7 @@ class AutoStudioPage(QWidget):
     """A single, navigable page for import, production, comparison and handoff."""
     openAdvanced = Signal()
     openMastering = Signal(str)
+    openAlbum = Signal()
 
     def __init__(self, root: Path, stems, parent=None):
         super().__init__(parent)
@@ -812,6 +813,7 @@ class AutoStudioPage(QWidget):
         disclaimer.setStyleSheet('color:#9faac0;font-size:12px;')
         rv.addWidget(disclaimer)
         self.disclaimer_label = disclaimer
+        disclaimer.setVisible(False)  # one caveat line per screen at most
         rv.addStretch(1)
         result_scroll = QScrollArea()
         result_scroll.setWidgetResizable(True)
@@ -927,11 +929,14 @@ class AutoStudioPage(QWidget):
         advanced_master.clicked.connect(self._handoff_to_advanced_master)
         ml.addWidget(advanced_master)
         self.master_advanced_button = advanced_master
+        # The old Reference EQ lab stays in its own ADVANCED tab.
+        advanced_master.setVisible(False)
         caution = QLabel('Première passe technique : loudness, true peak et WAV 24-bit. '
                          'Les contrôles QC ne remplacent pas l’écoute humaine ni la cohérence d’un album complet.')
         caution.setWordWrap(True)
         caution.setStyleSheet('color:#a0aabb;font-size:12px;')
         ml.addWidget(caution)
+        caution.setVisible(False)  # the QC report already says what was checked
         self.master_caution = caution
         ml.addStretch(2)
         master_scroll = QScrollArea()
@@ -1059,8 +1064,17 @@ class AutoStudioPage(QWidget):
             self._clear_ai_decision()
             self._start_ai_evaluation(self._player.paths)
 
+    def attach_album_page(self, page):
+        """Use an Album page that lives in its own window tab (the home tab)."""
+        self._album_page = page
+        self._album_hosted = True
+        self.album_header_button.setVisible(False)
+
     def _open_album(self):
         if not self._can_change_music():
+            return
+        if getattr(self, '_album_hosted', False):
+            self.openAlbum.emit()
             return
         if self._fx_ab_player is not None:
             self._fx_ab_player.stop()

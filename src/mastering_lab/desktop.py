@@ -160,18 +160,28 @@ class MainWindow(QMainWindow):
         self.stem_plus.guided_frontend=True
         self.stem_plus.advanced_toggle.setChecked(True)
         self.stem_plus.sourceExported.connect(lambda _path: self.refresh_files())
-        self.workspace.insertTab(0, self.stem_plus, 'Advanced  |  STEM+ Console')
+        self.workspace.insertTab(0, self.stem_plus, 'ADVANCED  ·  STEM+ Console')
+        self.workspace.setTabText(self.workspace.indexOf(body), 'ADVANCED  ·  Reference EQ')
         self.auto_studio=AutoStudioPage(self.root, self.stem_plus)
         self.auto_studio.openAdvanced.connect(lambda: self.workspace.setCurrentWidget(self.stem_plus))
         self.auto_studio.openMastering.connect(self.accept_auto_studio_mix)
-        self.workspace.insertTab(0, self.auto_studio, 'AUTO STUDIO')
-        self.workspace.setCurrentWidget(self.auto_studio)
+        self.workspace.insertTab(0, self.auto_studio, 'SONG')
+        # Album is the main use, so it is the home tab (UI audit 2026-12-05).
+        from .album_studio_ui import AlbumStudioPage
+        self.album=AlbumStudioPage(self.root)
+        self.album.back_btn.setVisible(False)
+        self.auto_studio.attach_album_page(self.album)
+        self.auto_studio.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
+        self.workspace.insertTab(0, self.album, 'ALBUM')
+        self.workspace.setCurrentWidget(self.album)
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.album),
+            'Start here: add your songs, Auto Produce the album, then check and export.')
         self.workspace.setTabToolTip(self.workspace.indexOf(self.auto_studio),
-            'Start here: import, produce, compare and master a song, or open Album Mode.')
+            'One song: import, produce, compare and master.')
         self.workspace.setTabToolTip(self.workspace.indexOf(self.stem_plus),
             'Advanced stem mixing: gain, pan, solo, mute and individual effects.')
         self.workspace.setTabToolTip(self.workspace.indexOf(body),
-            'Advanced stereo reference EQ candidates. Final mastering is in Auto Studio.')
+            'Advanced stereo reference EQ candidates. Final mastering is in Album or Song.')
         self.workspace.currentChanged.connect(self.workspace_changed)
         self.source.currentIndexChanged.connect(self.reload_source)
         
@@ -228,7 +238,7 @@ class MainWindow(QMainWindow):
 
     def workspace_changed(self,index):
         # Keep older inspector/repair docks with the stereo page only.
-        visible=(self.workspace.tabText(index).startswith('MASTERING'))
+        visible=self.workspace.widget(index) is self._mastering_page
         self.repair_dock.setVisible(visible)
         self.stem_dock.setVisible(visible)
         if not visible:

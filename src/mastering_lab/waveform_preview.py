@@ -120,7 +120,8 @@ class WaveformStrip(QWidget):
                 painter.drawLine(bounds.left() + x, round(top), bounds.left() + x, round(bottom))
         else:
             painter.setPen(QColor('#68758d'))
-            painter.drawText(bounds, Qt.AlignCenter, 'Chargement de la forme d’onde…')
+            from .ui_language import get_language, tr
+            painter.drawText(bounds, Qt.AlignCenter, tr(get_language(), 'waveform_loading'))
         # Highlight review positions above the waveform; pink markers are
         # visually distinct from the lavender transport playhead.
         for index, fraction in enumerate(self._markers):

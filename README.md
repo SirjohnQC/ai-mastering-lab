@@ -4,7 +4,7 @@
 
 # FRANKENSTEM · AI Mastering Lab
 
-A local Windows studio for stem mixing, comparing alternatives, technical mastering and album preparation. The current desktop application reports **v0.29.0**. Audio processing uses Python, FFmpeg and an optional native JUCE/VST3 host; local Ollama models provide optional advice.
+A local Windows studio for stem mixing, comparing alternatives, technical mastering and album preparation. The current desktop application reports **v0.29.1**. Audio processing uses Python, FFmpeg and an optional native JUCE/VST3 host; local Ollama models provide optional advice.
 
 ## Start with the music
 
@@ -13,7 +13,7 @@ A local Windows studio for stem mixing, comparing alternatives, technical master
 3. **Compare** the mixes and available compression previews. Listen before choosing; the heart approves compression for mastering. Without an approved compression choice, the original premix is used.
 4. **Master** the selected source, listen to the result and review QC/pre-release checks before collecting the WAV.
 
-For multiple songs or an existing stereo WAV, open **Album Mode**. **References** manages local reference profiles. **Advanced / STEM+ Console** exposes individual stem controls. The separate **MASTERING / Stereo** workspace is the older reference-EQ candidate tool; final Auto Master is inside Auto Studio.
+The window opens on the **ALBUM** tab: add your songs, run **Auto Produce Album**, then **Check & export**. The steps above live in the **SONG** tab for one song at a time. **References** (SONG header) manages local reference profiles. **ADVANCED · STEM+ Console** exposes individual stem controls, and **ADVANCED · Reference EQ** is the older reference-EQ candidate tool.
 
 Original audio remains local. Premixes are not final masters, and passing technical checks does not replace listening.
 
@@ -32,7 +32,7 @@ python scripts/desktop.py
 
 Install FFmpeg and make `ffmpeg`/`ffprobe` available on PATH for mastering and audio conversion. Build the native host and configure installed, licensed plugins for the VST3 features; see [native build instructions](native/README.md). Pro-Q 4/Pro-C 3 workflows require compatible installed plugins and, for calibrated compression previews, local calibration. Ollama is optional for advice; availability of each audio operation depends on its local tools.
 
-This is a source checkout workflow. The desktop and package versions are both `0.29.0`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
+This is a source checkout workflow. The desktop and package versions are both `0.29.1`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
 
 ## Analyze, fix and learn from your ratings
 
@@ -42,7 +42,7 @@ For EQ corrections, use **Analyze and propose an EQ fix**, compare Before/After,
 
 ## UI and workflow review
 
-In Album Studio, open **AI Export Review** and select the exported folder containing `tracklist.json`. The review checks those WAVs, shows tracks with failed checks first, and lets you audition flagged transitions. Ollama adds listening advice when available. The measured queue and playback also work offline.
+In the ALBUM tab, **Check & export** writes the masters and then reviews the exported folder (the one containing `tracklist.json`). The review checks those WAVs, shows tracks with failed checks first, and lets you audition flagged transitions. Ollama adds listening advice when available. The measured queue and playback also work offline.
 
 The [UI review and improvement proposal](docs/UI_FLOW_REVIEW.md) records findings, implemented improvements and the next recommended changes. This iteration adds a reusable vector logo, a clearer bilingual workflow, readable disabled actions, keyboard focus cues and scrolling for smaller displays.
 

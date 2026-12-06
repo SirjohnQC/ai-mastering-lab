@@ -1263,7 +1263,10 @@ class AlbumStudioPage(QWidget):
         self.release_check_btn = QPushButton(self._album_text('Vérifier les masters', 'Release Check'))
         self.release_check_btn.clicked.connect(self._check_release)
         bottom.insertWidget(1, self.release_check_btn)
-        self.export_masters_btn = QPushButton(self._album_text('Exporter l’album', 'Export Album'))
+        self.export_masters_btn = QPushButton(self._album_text('✓ Vérifier et exporter', '✓ Check && export'))
+        self.export_masters_btn.setToolTip(self._album_text(
+            'Exporte les masters, puis vérifie les WAV exportés et propose une écoute guidée.',
+            'Export the masters, then check the exported WAVs and suggest what to listen for.'))
         self.export_masters_btn.clicked.connect(self._export_album)
         self.export_review_btn = QPushButton(self._album_text('Revue IA de l’export', 'AI Export Review'))
         self.export_review_btn.clicked.connect(self._review_export)
@@ -1271,6 +1274,11 @@ class AlbumStudioPage(QWidget):
         bottom.insertWidget(2, self.export_masters_btn)
         layout.addLayout(bottom)
         layout.addWidget(self.export_review_btn)
+        # Release Check and Export Review are folded into Check & export
+        # (UI audit 2026-12-05); the handlers stay for tests and recovery.
+        self.release_check_btn.setVisible(False)
+        self.export_review_btn.setVisible(False)
+        self._review_after_export = None
         advanced_toggle = QPushButton(self._album_text('Réglages de production', 'Production settings'))
         advanced_toggle.setCheckable(True)
         layout.addWidget(advanced_toggle)
@@ -2126,6 +2134,9 @@ class AlbumStudioPage(QWidget):
             str(self._last_export_folder or self.root))
         if not folder:
             return
+        self._start_export_review(folder)
+
+    def _start_export_review(self, folder):
         from functools import partial
         from .album_export_review import review_export
 
@@ -2193,6 +2204,7 @@ class AlbumStudioPage(QWidget):
         self.progress_text.setText(self._album_text('Album exporté · ', 'Album exported · ') + folder.name)
         self._last_export_folder = folder
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        self._review_after_export = folder
 
     def _release_check_completed(self, report, error):
         if report is None:
@@ -2221,6 +2233,9 @@ class AlbumStudioPage(QWidget):
         self._output_worker = None
         self.cancel_btn.hide()
         self._refresh()
+        folder, self._review_after_export = getattr(self, '_review_after_export', None), None
+        if folder is not None and not self._busy():
+            self._start_export_review(folder)
 
     def _open_output(self):
         from PySide6.QtCore import QUrl

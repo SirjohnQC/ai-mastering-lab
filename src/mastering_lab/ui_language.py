@@ -21,7 +21,7 @@ TRANSLATIONS = {
   'options_closed':'⚙ Options facultatives · Avancé (afficher)',
   'options_open':'⚙ Options facultatives · Avancé (masquer)',
   'natural':'Naturel','balanced':'Équilibré','punchy':'Énergique',
-  'listen_suggestion':'▶ Écouter la suggestion (sans approuver)',
+  'listen_suggestion':'▶ Écouter la suggestion',
   'master_choice':'Choix pour Mastering :',
   'equal_volume':'Égaliser le volume à l’écoute (RMS approximatif)',
   'continue':'→ Continuer vers Mastering — {mix}',
@@ -63,7 +63,7 @@ TRANSLATIONS = {
   'options_closed':'⚙ Optional tools · Advanced (show)',
   'options_open':'⚙ Optional tools · Advanced (hide)',
   'natural':'Natural','balanced':'Balanced','punchy':'Energetic',
-  'listen_suggestion':'▶ Audition recommendation (does not approve)',
+  'listen_suggestion':'▶ Listen to the suggestion',
   'master_choice':'Mastering selection:',
   'equal_volume':'Match listening volume (approximate RMS)',
   'continue':'→ Continue to Mastering — {mix}',
@@ -103,7 +103,7 @@ TRANSLATIONS['fr'].update({
     'gen2': 'Utiliser mes notes pour créer la prochaine passe',
     'iteration_ready': 'Nouvelle passe prête. Écoute et note ces nouveaux prémix; les notes précédentes restent dans ta mémoire locale.',
  'import_headline':'Ta musique, ton prochain mix.',
- 'import_explanation':'Ajoute les pistes séparées d’une chanson, puis crée trois propositions de mixage. Pour plusieurs chansons ou un WAV stéréo, ouvre Mode album.',
+ 'import_explanation':'Ajoute les pistes séparées d’une chanson, puis crée trois propositions de mixage. Pour plusieurs chansons ou un WAV stéréo, utilise l’onglet ALBUM.',
  'selected_stems':'STEMS SÉLECTIONNÉS', 'no_stems':'Aucun stem chargé',
  'loaded_stems':'✓ {count} stems chargés · {label}',
  'producing_headline':'On s’occupe du mixage. 🎸', 'producing_wait':'Préparation…',
@@ -151,7 +151,7 @@ TRANSLATIONS['en'].update({
     'gen2': 'Use my ratings to create the next pass',
     'iteration_ready': 'New pass ready. Listen and rate these new premixes; previous ratings remain in your local history.',
  'import_headline':'Your music, your next mix.',
- 'import_explanation':'Add one song’s separate tracks, then create three mix options. For multiple songs or a stereo WAV, open Album Mode.',
+ 'import_explanation':'Add one song’s separate tracks, then create three mix options. For multiple songs or a stereo WAV, use the ALBUM tab.',
  'selected_stems':'SELECTED STEMS', 'no_stems':'No stems loaded',
  'loaded_stems':'✓ {count} stems loaded · {label}',
  'producing_headline':'Mixing your song. 🎸', 'producing_wait':'Preparing…',
@@ -210,6 +210,20 @@ TRANSLATIONS['en'].update({
     'workflow_compare': 'LISTEN AND CHOOSE  /  Compare mixes and compression. The heart approves compression for mastering; otherwise Original is used.',
     'workflow_master': 'MASTER AND CHECK  /  Run Auto Master, listen to the result and review quality checks before collecting your WAV.',
     'workflow_album': 'ALBUM MODE  /  Import songs, set their order and check the masters. Import returns to your single-song session.',
+})
+
+
+TRANSLATIONS['fr'].update({
+    'hermes_pending': '✦ Hermes : recommandation de mix en attente.',
+    'hermes_mix': '✦ Hermes recommande le mix : {mix}{ref}.',
+    'hermes_ref': ' · référence prise en compte',
+    'waveform_loading': 'Chargement de la forme d’onde…',
+})
+TRANSLATIONS['en'].update({
+    'hermes_pending': '✦ Hermes: mix recommendation pending.',
+    'hermes_mix': '✦ Hermes recommends the {mix} mix{ref}.',
+    'hermes_ref': ' · reference considered',
+    'waveform_loading': 'Loading waveform…',
 })
 
 

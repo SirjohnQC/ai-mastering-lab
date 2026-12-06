@@ -14,6 +14,7 @@ from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QSlider, QCheckBox, QFrame, QMessageBox
 from .waveform_preview import WaveformStrip
 from .ui_language import get_language, tr
+from .version import APP_VERSION
 from .compare_visual_diagnostics import measure_combinations
 from .compression_advisor import suggest_compression
 from .ai_compression_decision import decide_compressions, _safe_choice
@@ -230,11 +231,11 @@ class UnifiedComparison(QWidget):
         brand.setStyleSheet('font-size:18px;font-weight:750;color:#f5f6fa;')
         header.addWidget(brand)
         header.addStretch()
-        ver = QLabel('v0.24.2')
+        ver = QLabel(f'v{APP_VERSION}')
         ver.setStyleSheet('color:#9da4b4;font-size:11px;')
         header.addWidget(ver)
         layout.addLayout(header)
-        self.recommendation = QLabel('✦ Hermes : recommandation de mix en attente · Pro-C 3 adaptatif basé sur des mesures PCM, pas Hermes')
+        self.recommendation = QLabel(tr(self._language, 'hermes_pending'))
         self.recommendation.setWordWrap(True)
         self.recommendation.setStyleSheet('color:#c7b8ff;font-size:12px;')
         layout.addWidget(self.recommendation)
@@ -359,6 +360,11 @@ class UnifiedComparison(QWidget):
             advisory_row.addWidget(b, 1)
             self.intensity_buttons[key] = b
         layout.addLayout(advisory_row)
+        # One compression vocabulary only (UI audit 2026-12-05): keep the default
+        # intensity, show the suggestion text, hide the second row of choices.
+        advisor_title.setVisible(False)
+        for b in self.intensity_buttons.values():
+            b.setVisible(False)
         self.advisor_status = QLabel('Suggestion disponible après analyse des WAV. Ce n’est pas un choix Hermes.')
         self.advisor_status.setWordWrap(True)
         self.advisor_status.setTextFormat(Qt.PlainText)
@@ -412,8 +418,9 @@ class UnifiedComparison(QWidget):
 
     def recommended_mix(self, mix, reference_used=False):
         if mix in MIXES:
-            ref = ' · référence prise en compte' if reference_used else ''
-            self.recommendation.setText('✦ Hermes recommande le mix : ' + MIX_NAMES[mix] + ' · Compression Pro-C 3 : analyse PCM distincte, PAS une décision Hermes' + ref + '.')
+            self._recommended = (mix, reference_used)
+            ref = tr(self._language, 'hermes_ref') if reference_used else ''
+            self.recommendation.setText(tr(self._language, 'hermes_mix', mix=MIX_NAMES[mix], ref=ref))
 
     def is_busy(self):
         """Never dereference a C++ QThread destroyed by deleteLater()."""
@@ -526,6 +533,11 @@ class UnifiedComparison(QWidget):
         self.advisor_title.setText(tr(language,'recommend'))
         self.user_journey.setText(tr(language,'journey'))
         self.review_summary.setText(tr(language,'hint'))
+        mix, ref = getattr(self, '_recommended', (None, False))
+        if mix:
+            self.recommended_mix(mix, ref)
+        else:
+            self.recommendation.setText(tr(language, 'hermes_pending'))
         if self._files:
             self._update_active_diagnostics()
         else:
