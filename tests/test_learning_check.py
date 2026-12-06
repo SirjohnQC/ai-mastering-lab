@@ -59,10 +59,14 @@ def make_row(tmp_path, rest_gain=0.5, kind='stems', prints=True, status='ok', ex
     return {'kind': kind, 'title': 't', 'result': result}
 
 
-def make_library(n_extra=0):
+def make_library(highpass=None):
+    from scipy.signal import butter, sosfilt
     entries = []
     for i, gain in enumerate((0.9, 1.0, 1.1)):
-        ref = stereo(pink(SECONDS, 10 + i) * gain * 0.5) + stereo(vocal(SECONDS, 20 + i))
+        rest = pink(SECONDS, 10 + i) * gain * 0.5
+        if highpass:
+            rest = sosfilt(butter(4, highpass, 'highpass', fs=RATE, output='sos'), rest, axis=0)
+        ref = stereo(rest) + stereo(vocal(SECONDS, 20 + i))
         entries.append({'path': f'ref{i}.wav', 'analysis': measure_systems(ref, RATE, S)})
     return {'schema': 2, 'entries': entries, 'album_targets': []}
 
@@ -189,3 +193,60 @@ def test_every_reason_has_text(tmp_path):
             assert set(out[key]['reasons']) <= set(REASON_TEXT)
         for key in ('phone', 'earbuds_sim'):
             assert set(out[key]['notes']) <= set(REASON_TEXT)
+
+
+def test_premix_deleted_asks_reproduce(tmp_path):
+    row = make_row(tmp_path)
+    import os
+    os.remove(row['result']['album_premix'])
+    out = check_song(row, make_library(), S, GOOD)
+    assert 'reproduce' in out['rows']['car']['reasons']
+    assert out['status'] == 'incomplete'
+
+
+def test_corrupt_premix_asks_reproduce(tmp_path):
+    row = make_row(tmp_path)
+    open(row['result']['album_premix'], 'wb').write(b'not audio at all')
+    out = check_song(row, make_library(), S, GOOD)
+    assert 'reproduce' in out['rows']['car']['reasons']
+    assert out['rows']['car']['state'] == 'no_vocal'
+
+
+def test_silent_premix_asks_reproduce_not_vocal_silent(tmp_path):
+    row = make_row(tmp_path)
+    sf.write(row['result']['album_premix'], np.zeros((SECONDS * RATE, 2), dtype=np.float32), RATE)
+    out = check_song(row, make_library(), S, GOOD)
+    assert 'reproduce' in out['rows']['car']['reasons']
+    assert 'vocal_silent' not in out['rows']['car']['reasons']
+
+
+def test_missing_master_does_not_crash(tmp_path):
+    import os
+    row = make_row(tmp_path)
+    os.remove(row['result']['file'])
+    out = check_song(row, make_library(), S, GOOD)
+    assert out['status'] == 'incomplete'
+    assert 'reproduce' in out['rows']['car']['reasons']
+    assert out['master_hash'] == ''
+
+
+def _add_60hz(row, sign):
+    audio, _ = sf.read(row['result']['file'], dtype='float32')
+    tone = 0.5 * np.sin(2 * np.pi * 60 * np.arange(len(audio)) / RATE).astype(np.float32)
+    audio[:, 0] += tone
+    audio[:, 1] += sign * tone
+    sf.write(row['result']['file'], audio, RATE, subtype='FLOAT')
+
+
+def test_bass_swell_fires(tmp_path):
+    row = make_row(tmp_path)
+    _add_60hz(row, 1)
+    out = check_song(row, make_library(highpass=200), S, GOOD)['rows']
+    assert 'bass_swell' in out['car']['reasons']
+
+
+def test_mono_loss_fires(tmp_path):
+    row = make_row(tmp_path)
+    _add_60hz(row, -1)
+    out = check_song(row, make_library(), S, GOOD)['rows']
+    assert 'mono_loss' in out['mono']['reasons']

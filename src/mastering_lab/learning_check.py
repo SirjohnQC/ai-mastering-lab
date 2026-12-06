@@ -43,8 +43,8 @@ REASON_TEXT: dict[str, tuple[str, str]] = {
         'Il n’y a pas de piste voix séparée à comparer avec la musique. Ajoute une piste voix, ou accepte de ne pas vérifier la voix.',
         'There is no separate vocal stem to compare with the music. Add a vocal stem, or accept that the vocal is not checked.'),
     'reproduce': (
-        'Ce master date d’avant cette version : on ne peut pas vérifier la voix. Produis ce titre à nouveau.',
-        'This master predates this version: the vocal cannot be checked. Produce this song again.'),
+        'Ce master est ancien ou ses fichiers sont absents ou illisibles : on ne peut pas le vérifier. Produis ce titre à nouveau.',
+        'This master is old, or its files are missing or unreadable: it cannot be checked. Produce this song again.'),
     'no_references': (
         'Aucune référence analysée : on ne sait pas à quoi comparer. Ajoute des morceaux de référence dans la bibliothèque.',
         'No analyzed reference: there is nothing to compare against. Add reference songs to the library.'),
@@ -104,12 +104,23 @@ def _has_prints(result: dict) -> bool:
 
 def processed_prints(result: dict):
     """(vocal, rest, rate) with the master's gain and limiting applied, or None."""
-    if not _has_prints(result) or not result.get('album_premix') or not result.get('file'):
+    if not _has_prints(result) or not result.get('file'):
         return None
-    vocal, rate = load_audio(result['album_vocal_print'])
-    rest, _ = load_audio(result['album_rest_print'])
-    premix, _ = load_audio(result['album_premix'])
-    master, _ = load_audio(result['file'])
+    premix_path = result.get('album_premix')
+    if not premix_path or not Path(premix_path).is_file():
+        return None
+    try:
+        vocal, rate = load_audio(result['album_vocal_print'])
+    except ValueError:  # silent or too-short vocal print: the caller says so
+        raise
+    except (RuntimeError, OSError):
+        return None
+    try:
+        rest, _ = load_audio(result['album_rest_print'])
+        premix, _ = load_audio(premix_path)
+        master, _ = load_audio(result['file'])
+    except (ValueError, RuntimeError, OSError):
+        return None
     env = master_envelope(premix, master, rate)[:, None]
 
     def apply(x):
@@ -132,8 +143,19 @@ def _mean(entries, system, key) -> float:
 def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     margins = settings['margins']
     result = row['result']
-    master_path = result['file']
-    audio, rate = load_audio(master_path)
+    master_path = result.get('file')
+    try:
+        audio, rate = load_audio(master_path)
+        master_hash = file_sha256(master_path)
+    except (ValueError, RuntimeError, OSError, TypeError):
+        return {'master_hash': '', 'status': 'incomplete', 'rows': {
+            'headphones': _rating(ratings.get('headphones'), margins),
+            'earbuds': _rating(ratings.get('earbuds'), margins),
+            'car': {'state': 'no_vocal', 'vocal_db': None, 'harsh_delta_db': None,
+                    'bass_delta_db': None, 'reasons': ['reproduce']},
+            'mono': {'state': 'fail', 'reasons': ['reproduce']},
+            'phone': {'state': 'note', 'notes': []},
+            'earbuds_sim': {'state': 'note', 'notes': []}}}
     tone = measure_systems(audio, rate, settings)
     analyzed = [e for e in library['entries'] if e.get('analysis') is not None]
     targets = target_entries(library)
@@ -225,4 +247,4 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
         verdict = 'pass'
     else:
         verdict = 'not_yet'
-    return {'master_hash': file_sha256(master_path), 'status': verdict, 'rows': rows}
+    return {'master_hash': master_hash, 'status': verdict, 'rows': rows}
