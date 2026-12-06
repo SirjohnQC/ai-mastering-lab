@@ -58,6 +58,14 @@ def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=Fa
             return False
         if saved_sat!=requested_sat:
             return False
+        # Masters made before the vocal/rest prints existed re-render once.
+        vocal_status = result.get('album_vocal_status')
+        if not vocal_status:
+            return False
+        if vocal_status == 'ok' and not all(
+                result.get(k) and Path(result[k]).is_file()
+                for k in ('album_vocal_print', 'album_rest_print')):
+            return False
         # Do not reuse the old dry-only v0.15.1 result as a three-candidate job.
         if result.get('album_pipeline') != PIPELINE_ID:
             return False
@@ -156,6 +164,61 @@ def master_album_stereo(source, output_dir, *, master, stop=None, progress=None,
     return result
 
 
+def _rescale_print(path, factor):
+    import soundfile as sf
+
+    if abs(factor - 1.0) < 1e-12:
+        return
+    audio, rate = sf.read(str(path), dtype='float64', always_2d=True)
+    sf.write(str(path), audio * factor, rate, subtype='PCM_24')
+
+
+def render_stem_prints(folder, mix_config, prepared, target_dir, selected_report, render_fn) -> dict:
+    """Render vocal-only and rest-only prints of the selected mix.
+
+    Vocal tracks are those with category 'vocals'. Both prints use the same
+    prepared prints / FX flags as the selected mix. render_mix scales each
+    render by its own uniform safety gain; each print is rescaled to the
+    selected mix's gain so that vocal + rest == the selected premix (the
+    mixer is linear: gain, pan, sum, uniform scale). With no vocal track the
+    status is 'no_vocal_stem'; when every track is vocal the vocal print is the
+    full mix and there is no rest print ('all_vocal').
+    """
+    import copy
+
+    target_dir = Path(target_dir)
+    tracks = mix_config['tracks']
+    vocal = [t.get('category') == 'vocals' for t in tracks]
+    if not any(vocal):
+        return {'album_vocal_print': None, 'album_rest_print': None, 'album_vocal_status': 'no_vocal_stem'}
+    selected_gain = (selected_report or {}).get('global_safety_gain_db')
+
+    def render(name, keep_vocal):
+        config = copy.deepcopy(mix_config)
+        for track, is_vocal in zip(config['tracks'], vocal):
+            if is_vocal != keep_vocal:
+                track['mute'] = True
+        out = target_dir / name
+        report = fn_call(config, out)
+        if not out.is_file():
+            raise RuntimeError(f'Mixeur : {name} absent après rendu')
+        own_gain = (report or {}).get('global_safety_gain_db')
+        if selected_gain is not None and own_gain is not None:
+            _rescale_print(out, 10 ** ((selected_gain - own_gain) / 20))
+        return str(out)
+
+    def fn_call(config, out):
+        if prepared:
+            return render_fn(folder, config, out, prepared=prepared)
+        return render_fn(folder, config, out)
+
+    if all(vocal):
+        return {'album_vocal_print': render('vocal.wav', True), 'album_rest_print': None,
+                'album_vocal_status': 'all_vocal'}
+    return {'album_vocal_print': render('vocal.wav', True), 'album_rest_print': render('rest.wav', False),
+            'album_vocal_status': 'ok'}
+
+
 def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
                        render_mix_fn=None, master_fn=None, ai_decider=None, selection_fn=None, reference_path=None, external_reference_wav=None, stem_saturation=None, de_sizzle=None, auto_cleanup=False) -> dict:
     """Render dry A/B/C, select with bounded Hermes and master chosen candidate.
@@ -252,12 +315,15 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
         raise MasteringCancelled('Annulation demandée avant le mastering.')
     if progress:
         progress(f'{folder.name} : Auto Master technique de {selected}')
+    prints = render_stem_prints(folder, mixes[selected], prepared, target_dir,
+                                reports[selected], fn)
     master = master_fn or master_song
     result = dict(master(Path(rendered[selected]), output_dir / 'masters', stop=stop))
     result.update({
         'album_source_signature': signature,
         'album_source': str(folder),
         'album_premix': rendered[selected],
+        **prints,
         'album_candidates': rendered,
         'album_candidate_reports': reports,
         'album_selected_candidate': selected,
