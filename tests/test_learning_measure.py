@@ -79,8 +79,53 @@ def test_vocal_clarity_none_for_silent_vocal():
 
 
 def test_silence_does_not_raise_or_warn():
-    r = measure(np.zeros((RATE, 2), np.float32), RATE)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        r = measure(np.zeros((RATE, 2), np.float32), RATE)
     assert r['lufs_i'] == -70.0
+
+
+def sine(freq, seconds, amp, phase=0.0):
+    t = np.arange(int(seconds * RATE)) / RATE
+    x = (amp * np.sin(2 * np.pi * freq * t + phase)).astype(np.float32)
+    return np.stack([x, x], axis=1)
+
+
+def test_lra_zero_for_steady_and_positive_for_alternating():
+    steady = pink(15)
+    assert measure(steady, RATE)['lra_lu'] < 1.0
+    quiet = steady[:RATE * 5]
+    alt = np.concatenate([quiet, quiet * 0.1, quiet, quiet * 0.1, quiet, quiet * 0.1])
+    assert measure(alt, RATE)['lra_lu'] > 10.0
+
+
+def test_true_peak_and_crest_of_known_sine():
+    r = measure(sine(1000, 2, 0.5), RATE)
+    assert r['true_peak_dbfs'] == pytest.approx(-6.02, abs=0.2)
+    assert r['crest_db'] == pytest.approx(3.01, abs=0.2)
+
+
+def test_true_peak_sees_intersample_peak():
+    # fs/4 sine at 45 degrees: samples peak at 0.707 of amplitude, true peak is the full amplitude
+    x = sine(RATE / 4, 1, 1.0, np.pi / 4)
+    r = measure(x, RATE)
+    assert float(np.abs(x).max()) == pytest.approx(0.7071, abs=0.01)
+    assert r['true_peak_dbfs'] > -1.0
+
+
+def test_lufs_of_known_sine():
+    # two channels of mean-square 0.125 sum to 0.25 -> 10*log10(0.25) = -6.02 LUFS (K-weight gain at 1 kHz cancels the -0.691 offset)
+    r = measure(sine(1000, 3, 0.5), RATE)
+    assert r['lufs_i'] == pytest.approx(-6.02, abs=0.3)
+
+
+def test_width_db_mono_vs_decorrelated():
+    m = pink(3, channels=1)
+    mono = measure(np.repeat(m, 2, axis=1), RATE)['width_db']
+    assert all(v < -60 for v in mono.values())
+    wide = measure(pink(3, seed=5), RATE)['width_db']
+    assert all(abs(v) < 3 for v in wide.values())
 
 
 def test_measure_systems_keys():

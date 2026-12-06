@@ -40,16 +40,29 @@ def _lufs_i(audio: np.ndarray, rate: int) -> float:
     return value if np.isfinite(value) else _SILENT_LUFS
 
 
+def _k_weight(x: np.ndarray, rate: int) -> np.ndarray:
+    """ITU-R BS.1770 K-weighting (high shelf then high pass), axis 0."""
+    from scipy.signal import lfilter
+    k = np.tan(np.pi * 1681.9744509555319 / rate)
+    q = 0.7071752369554196
+    vh = 10 ** (3.999843853973347 / 20)
+    vb = vh ** 0.4996667741545416
+    a0 = 1 + k / q + k * k
+    b = [(vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0]
+    a = [1.0, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0]
+    x = lfilter(b, a, x, axis=0)
+    k = np.tan(np.pi * 38.13547087613982 / rate)
+    q = 0.5003270373238773
+    a0 = 1 + k / q + k * k
+    return lfilter([1.0, -2.0, 1.0], [1.0, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0], x, axis=0)
+
+
 def _lra(audio: np.ndarray, rate: int) -> float:
     """95th - 10th percentile of 3 s short-term loudness (hop 1 s), only dropping blocks below -70."""
-    import pyloudnorm as pyln
     win, hop = 3 * rate, rate
     if len(audio) < win or not np.any(audio):
         return 0.0
-    meter = pyln.Meter(rate)
-    x = audio.astype(np.float64)
-    for name in ('high_shelf', 'high_pass'):
-        x = meter._filters[name].apply_filter(x)
+    x = _k_weight(audio.astype(np.float64), rate)
     n = (len(x) - win) // hop + 1
     energy = np.array([np.sum(np.mean(np.square(x[i * hop:i * hop + win]), axis=0)) for i in range(n)])
     energy = energy[energy > 0]
