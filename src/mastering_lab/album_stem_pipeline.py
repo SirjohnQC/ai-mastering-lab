@@ -315,8 +315,19 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
         raise MasteringCancelled('Annulation demandée avant le mastering.')
     if progress:
         progress(f'{folder.name} : Auto Master technique de {selected}')
-    prints = render_stem_prints(folder, mixes[selected], prepared, target_dir,
-                                reports[selected], fn)
+    if stop is not None and stop.is_set():
+        raise MasteringCancelled('Annulation demandée avant les rendus voix/reste.')
+    if progress:
+        progress(f'{folder.name} : rendu voix seule / reste (vérification de la voix)')
+    try:
+        prints = render_stem_prints(folder, mixes[selected], prepared, target_dir,
+                                    reports[selected], fn)
+    except Exception as exc:
+        # Auxiliary prints must never block the master. No status key: the next
+        # run retries (can_reuse_master) and the vocal check says "produce again".
+        if progress:
+            progress(f'{folder.name} : rendu voix/reste impossible ({exc}), mastering continué')
+        prints = {'album_vocal_print': None, 'album_rest_print': None}
     master = master_fn or master_song
     result = dict(master(Path(rendered[selected]), output_dir / 'masters', stop=stop))
     result.update({

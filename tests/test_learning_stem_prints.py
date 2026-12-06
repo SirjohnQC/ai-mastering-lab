@@ -77,3 +77,23 @@ def test_old_result_is_not_reused(tmp_path):
     assert not can_reuse_master({**row, 'result': old})
     Path(r['album_rest_print']).unlink()
     assert not can_reuse_master(row)
+
+
+def test_print_failure_does_not_abort_master(tmp_path):
+    from mastering_lab.stem_mixer import render_mix
+    folder = tmp_path / 'song'
+    _make_stems(folder, [('lead_vocal', 260), ('guitar', 440)])
+    messages = []
+
+    def picky(f, config, out, **kw):
+        if any(t.get('mute') for t in config['tracks']):
+            raise RuntimeError('print boom')
+        return render_mix(f, config, out, **kw)
+
+    r = master_stem_folder(folder, tmp_path / 'out', render_mix_fn=picky, master_fn=_copy_master,
+                           ai_decider=_fixed_configs, selection_fn=lambda c: ('balanced', {}),
+                           progress=messages.append)
+    assert r['status'] == 'qc_pass'
+    assert r['album_vocal_print'] is None and r['album_rest_print'] is None
+    assert 'album_vocal_status' not in r
+    assert any('impossible' in m for m in messages)
