@@ -2,7 +2,8 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from mastering_lab.learning_check import REASON_TEXT, check_song, master_envelope, processed_prints
+from mastering_lab.learning_check import (REASON_TEXT, apply_ratings, check_song, master_envelope,
+                                         processed_prints)
 from mastering_lab.learning_measure import measure_systems
 from mastering_lab.learning_simulate import DEFAULT_SETTINGS as S
 
@@ -250,3 +251,25 @@ def test_mono_loss_fires(tmp_path):
     _add_60hz(row, -1)
     out = check_song(row, make_library(), S, GOOD)['rows']
     assert 'mono_loss' in out['mono']['reasons']
+
+
+def test_apply_ratings_recomputes_rows_and_status(tmp_path):
+    out = check_song(make_row(tmp_path), make_library(), S, {'headphones': None, 'earbuds': None})
+    assert out['status'] == 'incomplete'
+    rated = apply_ratings(out, GOOD, S)
+    assert rated is not out and out['rows']['earbuds']['state'] == 'unrated'
+    assert rated['rows']['earbuds'] == {'state': 'pass', 'stars': 4}
+    assert rated['status'] == 'pass'
+    assert rated['master_hash'] == out['master_hash']
+    fresh = check_song(make_row(tmp_path), make_library(), S, GOOD)
+    assert {**rated, 'master_hash': ''} == {**fresh, 'master_hash': ''}
+    assert apply_ratings(out, {'headphones': 3, 'earbuds': 5}, S)['status'] == 'not_yet'
+    assert apply_ratings(out, {'headphones': 5, 'earbuds': None}, S)['status'] == 'incomplete'
+
+
+def test_apply_ratings_keeps_incomplete_without_references(tmp_path):
+    lib = {'schema': 2, 'entries': [], 'album_targets': []}
+    out = check_song(make_row(tmp_path), lib, S, {'headphones': None, 'earbuds': None})
+    assert apply_ratings(out, GOOD, S)['status'] == 'incomplete'
+    stereo_out = check_song(make_row(tmp_path, kind='stereo'), make_library(), S, {})
+    assert apply_ratings(stereo_out, GOOD, S)['status'] == 'incomplete'

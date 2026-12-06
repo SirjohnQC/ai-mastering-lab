@@ -1,6 +1,7 @@
 """The "good everywhere" check: car, mono and rating rules for one album song."""
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import numpy as np
@@ -148,14 +149,12 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
         audio, rate = load_audio(master_path)
         master_hash = file_sha256(master_path)
     except (ValueError, RuntimeError, OSError, TypeError):
-        return {'master_hash': '', 'status': 'incomplete', 'rows': {
-            'headphones': _rating(ratings.get('headphones'), margins),
-            'earbuds': _rating(ratings.get('earbuds'), margins),
+        return apply_ratings({'master_hash': '', 'status': 'incomplete', 'rows': {
             'car': {'state': 'no_vocal', 'vocal_db': None, 'harsh_delta_db': None,
                     'bass_delta_db': None, 'reasons': ['reproduce']},
             'mono': {'state': 'fail', 'reasons': ['reproduce']},
             'phone': {'state': 'note', 'notes': []},
-            'earbuds_sim': {'state': 'note', 'notes': []}}}
+            'earbuds_sim': {'state': 'note', 'notes': []}}}, ratings, settings)
     tone = measure_systems(audio, rate, settings)
     analyzed = [e for e in library['entries'] if e.get('analysis') is not None]
     targets = target_entries(library)
@@ -232,19 +231,35 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
         earbuds_notes.append('earbuds_harsh')
 
     rows = {
-        'headphones': _rating(ratings.get('headphones'), margins),
-        'earbuds': _rating(ratings.get('earbuds'), margins),
         'car': {'state': car_state, 'vocal_db': vocal_db, 'harsh_delta_db': harsh_delta,
                 'bass_delta_db': bass_delta, 'reasons': car_reasons},
         'mono': {'state': 'fail' if mono_reasons else 'pass', 'reasons': mono_reasons},
         'phone': {'state': 'note', 'notes': phone_notes},
         'earbuds_sim': {'state': 'note', 'notes': earbuds_notes},
     }
-    states = [rows[k]['state'] for k in ('headphones', 'earbuds', 'car', 'mono')]
-    if 'unrated' in states or 'no_vocal' in states or not analyzed:
-        verdict = 'incomplete'
+    return apply_ratings({'master_hash': master_hash, 'status': 'incomplete', 'rows': rows},
+                         ratings, settings)
+
+
+def apply_ratings(verdict: dict, ratings: dict, settings: dict) -> dict:
+    """A copy of the verdict with the rating rows and the status rebuilt from these ratings.
+
+    The one place where PASS / NOT YET / incomplete is decided. 'no_references' in the
+    car row means nothing in the library was analyzed, so there is no verdict yet.
+    """
+    margins = settings['margins']
+    rows = copy.deepcopy(verdict.get('rows', {}))
+    rows['headphones'] = _rating(ratings.get('headphones'), margins)
+    rows['earbuds'] = _rating(ratings.get('earbuds'), margins)
+    states = [rows.get(k, {}).get('state') for k in ('headphones', 'earbuds', 'car', 'mono')]
+    no_refs = 'no_references' in rows.get('car', {}).get('reasons', [])
+    if 'unrated' in states or 'no_vocal' in states or no_refs:
+        status = 'incomplete'
     elif all(s == 'pass' for s in states):
-        verdict = 'pass'
+        status = 'pass'
     else:
-        verdict = 'not_yet'
-    return {'master_hash': master_hash, 'status': verdict, 'rows': rows}
+        status = 'not_yet'
+    out = copy.deepcopy(verdict)
+    out['rows'] = {'headphones': rows.pop('headphones'), 'earbuds': rows.pop('earbuds'), **rows}
+    out['status'] = status
+    return out
