@@ -1,0 +1,191 @@
+import numpy as np
+import pytest
+import soundfile as sf
+
+from mastering_lab.learning_check import REASON_TEXT, check_song, master_envelope, processed_prints
+from mastering_lab.learning_measure import measure_systems
+from mastering_lab.learning_simulate import DEFAULT_SETTINGS as S
+
+RATE = 22050
+SECONDS = 6
+
+
+def pink(seconds, seed=0, channels=1):
+    rng = np.random.default_rng(seed)
+    n = int(seconds * RATE)
+    spec = np.fft.rfft(rng.standard_normal((n, channels)), axis=0)
+    f = np.fft.rfftfreq(n, 1 / RATE)
+    f[0] = 1
+    x = np.fft.irfft(spec / np.sqrt(f)[:, None], n=n, axis=0)
+    return x / np.abs(x).max() * 0.3
+
+
+def vocal(seconds, seed=1):
+    from scipy.signal import butter, sosfilt
+    rng = np.random.default_rng(seed)
+    n = int(seconds * RATE)
+    x = sosfilt(butter(4, [1500, 3000], 'bandpass', fs=RATE, output='sos'), rng.standard_normal(n))
+    x = x * (np.floor(np.arange(n) / (0.8 * RATE)) % 2 == 0)
+    return (x / np.abs(x).max() * 0.1)[:, None]
+
+
+def stereo(x):
+    return np.repeat(x, 2, axis=1).astype(np.float32)
+
+
+def write(path, audio):
+    sf.write(str(path), audio, RATE, subtype='FLOAT')
+    return str(path)
+
+
+def make_row(tmp_path, rest_gain=0.5, kind='stems', prints=True, status='ok', extra_3k=0.0):
+    rest = stereo(pink(SECONDS, 3)) * rest_gain
+    voc = stereo(vocal(SECONDS))
+    if extra_3k:
+        t = np.arange(len(rest)) / RATE
+        rest = rest + stereo((extra_3k * np.sin(2 * np.pi * 3000 * t))[:, None])
+    premix = rest + voc
+    master = premix * 2
+    dip = slice(int(2 * RATE), int(2.5 * RATE))
+    master[dip] *= 0.5
+    result = {'file': write(tmp_path / 'master.wav', master),
+              'album_premix': write(tmp_path / 'premix.wav', premix)}
+    if kind == 'stems':
+        if status:
+            result['album_vocal_status'] = status
+        if prints:
+            result['album_vocal_print'] = write(tmp_path / 'vocal.wav', voc)
+            result['album_rest_print'] = write(tmp_path / 'rest.wav', rest)
+    return {'kind': kind, 'title': 't', 'result': result}
+
+
+def make_library(n_extra=0):
+    entries = []
+    for i, gain in enumerate((0.9, 1.0, 1.1)):
+        ref = stereo(pink(SECONDS, 10 + i) * gain * 0.5) + stereo(vocal(SECONDS, 20 + i))
+        entries.append({'path': f'ref{i}.wav', 'analysis': measure_systems(ref, RATE, S)})
+    return {'schema': 2, 'entries': entries, 'album_targets': []}
+
+
+GOOD = {'headphones': 5, 'earbuds': 4}
+
+
+def test_envelope_recovers_master_gain(tmp_path):
+    row = make_row(tmp_path)
+    premix = sf.read(row['result']['album_premix'], dtype='float32')[0]
+    master = sf.read(row['result']['file'], dtype='float32')[0]
+    env = master_envelope(premix, master, RATE)
+    assert len(env) == len(premix)
+    assert env[int(0.5 * RATE)] == pytest.approx(2, rel=0.05)
+    assert env[int(2.25 * RATE)] == pytest.approx(1, rel=0.05)
+
+
+def test_envelope_pads_when_master_is_shorter():
+    premix = np.full((RATE * 2, 2), 0.1, dtype=np.float32)
+    env = master_envelope(premix, premix[:RATE] * 3, RATE)
+    assert len(env) == len(premix)
+    assert env[-1] == pytest.approx(3, rel=0.05)
+
+
+def test_processed_prints_absent_is_none(tmp_path):
+    assert processed_prints(make_row(tmp_path, prints=False)['result']) is None
+
+
+def test_clear_song_with_ratings_passes(tmp_path):
+    out = check_song(make_row(tmp_path), make_library(), S, GOOD)
+    assert out['rows']['car']['reasons'] == []
+    assert out['rows']['mono']['state'] == 'pass'
+    assert out['status'] == 'pass'
+    assert len(out['master_hash']) == 64
+
+
+def test_buried_vocal_fails_car(tmp_path):
+    out = check_song(make_row(tmp_path, rest_gain=1.6), make_library(), S, GOOD)
+    assert out['rows']['car']['state'] == 'fail'
+    assert 'vocal_buried' in out['rows']['car']['reasons']
+    assert out['status'] == 'not_yet'
+
+
+def test_harsher_than_library_trips_safety_net(tmp_path):
+    out = check_song(make_row(tmp_path, extra_3k=0.1), make_library(), S, GOOD)
+    car = out['rows']['car']
+    assert 'harsh_beyond_library' in car['reasons'] and 'harsh' in car['reasons']
+    assert car['harsh_delta_db'] > S['margins']['harsh_db']
+
+
+def test_unrated_is_incomplete(tmp_path):
+    out = check_song(make_row(tmp_path), make_library(), S, {'headphones': 5, 'earbuds': None})
+    assert out['status'] == 'incomplete'
+    assert out['rows']['earbuds']['state'] == 'unrated'
+    assert out['rows']['headphones'] == {'state': 'pass', 'stars': 5}
+
+
+def test_low_rating_fails(tmp_path):
+    out = check_song(make_row(tmp_path), make_library(), S, {'headphones': 3, 'earbuds': 4})
+    assert out['rows']['headphones']['state'] == 'fail'
+    assert out['status'] == 'not_yet'
+
+
+def test_stereo_track_has_no_verdict(tmp_path):
+    out = check_song(make_row(tmp_path, kind='stereo'), make_library(), S, GOOD)
+    assert out['rows']['car']['state'] == 'no_vocal'
+    assert out['rows']['car']['vocal_db'] is None
+    assert 'no_stems' in out['rows']['car']['reasons']
+    assert out['rows']['car']['harsh_delta_db'] is not None
+    assert out['status'] == 'incomplete'
+
+
+def test_old_result_without_prints_asks_reproduce(tmp_path):
+    out = check_song(make_row(tmp_path, prints=False, status=None), make_library(), S, GOOD)
+    assert out['rows']['car']['state'] == 'no_vocal'
+    assert 'reproduce' in out['rows']['car']['reasons']
+    assert out['status'] == 'incomplete'
+
+
+def test_no_vocal_stem_status(tmp_path):
+    out = check_song(make_row(tmp_path, prints=False, status='no_vocal_stem'), make_library(), S, GOOD)
+    assert 'no_vocal_stem' in out['rows']['car']['reasons']
+
+
+def test_empty_library_is_incomplete_with_reason(tmp_path):
+    lib = {'schema': 2, 'entries': [], 'album_targets': []}
+    out = check_song(make_row(tmp_path), lib, S, GOOD)
+    car = out['rows']['car']
+    assert car['harsh_delta_db'] is None and car['bass_delta_db'] is None
+    assert 'no_references' in car['reasons']
+    assert out['status'] == 'incomplete'
+
+
+def test_silent_vocal_print_fails_car(tmp_path):
+    row = make_row(tmp_path)
+    sf.write(row['result']['album_vocal_print'], np.zeros((SECONDS * RATE, 2), dtype=np.float32), RATE)
+    out = check_song(row, make_library(), S, GOOD)
+    assert out['rows']['car']['state'] == 'fail'
+    assert 'vocal_silent' in out['rows']['car']['reasons']
+
+
+def test_out_of_phase_master_fails_mono(tmp_path):
+    row = make_row(tmp_path)
+    audio, _ = sf.read(row['result']['file'], dtype='float32')
+    audio[:, 1] *= -1
+    sf.write(row['result']['file'], audio, RATE, subtype='FLOAT')
+    out = check_song(row, make_library(), S, GOOD)
+    assert out['rows']['mono']['state'] == 'fail'
+    assert 'mono_phase' in out['rows']['mono']['reasons']
+
+
+def test_every_reason_has_text(tmp_path):
+    codes = {'vocal_buried', 'harsh', 'bass_swell', 'harsh_beyond_library', 'bass_beyond_library',
+             'mono_phase', 'mono_loss', 'mono_vocal_drop', 'no_stems', 'no_vocal_stem', 'reproduce',
+             'no_references', 'vocal_silent', 'thin_bass', 'earbuds_harsh'}
+    assert codes <= set(REASON_TEXT)
+    for fr, en in REASON_TEXT.values():
+        assert fr.strip() and en.strip()
+    rows = [make_row(tmp_path, rest_gain=1.6, extra_3k=0.1), make_row(tmp_path, kind='stereo'),
+            make_row(tmp_path, prints=False, status=None)]
+    for row in rows:
+        out = check_song(row, make_library(), S, GOOD)['rows']
+        for key in ('car', 'mono'):
+            assert set(out[key]['reasons']) <= set(REASON_TEXT)
+        for key in ('phone', 'earbuds_sim'):
+            assert set(out[key]['notes']) <= set(REASON_TEXT)
