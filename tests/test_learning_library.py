@@ -107,7 +107,7 @@ def test_low_bitrate_mp3_flagged_and_top_excluded(tmp_path):
     wav = write_wav(tmp_path / 'a.wav', seconds=3.0)
     mp3 = tmp_path / 'a.mp3'
     subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-y', '-i', wav,
-                    '-b:a', '128k', '-write_xing', '0', '-write_id3v2', '0', str(mp3)], check=True)
+                    '-b:a', '128k', '-metadata', 'title=Tagged', str(mp3)], check=True)
     e = analyze_entry(entry(mp3), DEFAULT_SETTINGS)
     assert e['error'] == '' and e['low_bitrate']
     assert e['analysis']['plain']['bands_db'][-1] is None

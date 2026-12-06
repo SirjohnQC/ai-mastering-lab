@@ -71,16 +71,18 @@ def mp3_bitrate_kbps(path):
     ffprobe = shutil.which('ffprobe')
     if not ffprobe:
         return None
-    try:
-        result = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'format=bit_rate',
-                                 '-of', 'default=noprint_wrappers=1:nokey=1', str(source)],
-                                capture_output=True, text=True, timeout=15, check=False)
-        if result.returncode == 0:
-            bits = int(float(result.stdout.strip()))
-            if bits > 0:
-                return int(round(bits / 1000))
-    except (ValueError, OSError, subprocess.TimeoutExpired):
-        pass
+    for args in (['-select_streams', 'a:0', '-show_entries', 'stream=bit_rate'],
+                 ['-show_entries', 'format=bit_rate']):
+        try:
+            result = subprocess.run([ffprobe, '-v', 'error', *args,
+                                     '-of', 'default=noprint_wrappers=1:nokey=1', str(source)],
+                                    capture_output=True, text=True, timeout=15, check=False)
+            if result.returncode == 0:
+                bits = int(float(result.stdout.strip()))
+                if bits > 0:
+                    return int(round(bits / 1000))
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            pass
     return None
 
 

@@ -82,11 +82,12 @@ def load_library(root) -> dict:
 
 def _atomic_write_json(path: Path, data) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent,
+    with tempfile.NamedTemporaryFile(dir=path.parent,
                                      prefix='.library-', suffix='.tmp', delete=False) as handle:
         tmp = Path(handle.name)
-        json.dump(data, handle, ensure_ascii=False, indent=2)
     try:
+        with open(tmp, 'w', encoding='utf-8') as out:
+            json.dump(data, out, ensure_ascii=False, indent=2)
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
