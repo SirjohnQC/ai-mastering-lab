@@ -604,7 +604,7 @@ class LearningPage(QWidget):
                 label = _t(lang, text)
                 button.setText(('⏸' + label[1:]) if playing_this and label.startswith('▶') else label)
                 master = (block.track.get('result') or {}).get('file')
-                has_master = block.track.get('status') == 'qc_pass' and bool(master) and Path(master).is_file()
+                has_master = bool(master) and Path(master).is_file()
                 button.setEnabled(not busy and has_master and (source == 'song' or current is not None))
                 button.setToolTip(_t(lang, 'car_preparing' if self._car_preparing else
                                      'car_no_master' if not has_master else

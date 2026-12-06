@@ -403,17 +403,28 @@ def test_car_buttons_disabled_without_master(tmp_path, monkeypatch):
 
 def test_failed_load_is_not_reused_and_is_explained(tmp_path, monkeypatch):
     page, block, calls, player = car_page(tmp_path, monkeypatch)
-    block.hear_button.click()
-    assert page._car_loaded is not None
-    page.refresh()
+    block.hear_button.click()  # successful song load: _car_loaded is the song key
+    good_key = page._car_loaded
+    assert good_key is not None and len(calls) == 1
     orig = player.load
     player.load = lambda pair: (_ for _ in ()).throw(RuntimeError('device gone'))
-    page._car_loaded = None  # force a new load
+    page.ref_combo.setCurrentIndex(1)  # other reference: a new pair must be loaded
     block.ref_button.click()
     assert page._car_loaded is None and 'device gone' in page.error_label.text()
     player.load = orig
-    block.ref_button.click()
-    assert len(calls) == 3 and player.current == 'reference'
+    page.ref_combo.setCurrentIndex(0)  # back to the key that was loaded before the failure
+    assert page._car_loaded is None
+    block.hear_button.click()
+    assert len(calls) == 3 and page._car_loaded == good_key and player.current == 'song'
+    page.close()
+
+
+def test_needs_review_track_with_master_is_enabled(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    block.track['status'] = 'needs_review'
+    page.refresh()
+    block = next(iter(page.blocks.values()))
+    assert block.hear_button.isEnabled() and 'ALBUM' not in block.hear_button.toolTip()
     page.close()
 
 

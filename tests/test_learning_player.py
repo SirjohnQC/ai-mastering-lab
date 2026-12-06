@@ -2,7 +2,7 @@ import numpy as np
 import pyloudnorm as pyln
 import soundfile as sf
 
-from mastering_lab.learning_player import CarPlayer, loudest_start, prepare_car_pair
+from mastering_lab.learning_player import MAX_MATCH_ATTENUATION_DB, SILENCE_FLOOR, CarPlayer, loudest_start, prepare_car_pair
 from mastering_lab.learning_simulate import DEFAULT_SETTINGS
 
 
@@ -19,7 +19,7 @@ def lufs(audio, rate):
 def test_reference_resampled_and_matched(tmp_path):
     song, ref = tmp_path / 'song.wav', tmp_path / 'ref.wav'
     sf.write(str(song), tone(120, 48000, 0.3), 48000)
-    sf.write(str(ref), tone(200, 44100, 0.05, 330.0), 44100)
+    sf.write(str(ref), tone(200, 44100, 0.12, 330.0), 44100)
     pair = prepare_car_pair(song, ref, DEFAULT_SETTINGS, tmp_path / 'cache')
     a, ra = sf.read(str(pair['song']))
     b, rb = sf.read(str(pair['reference']))
@@ -121,3 +121,16 @@ def test_silent_reference_does_not_mute_the_song(tmp_path):
     pair = prepare_car_pair(song, ref, DEFAULT_SETTINGS, tmp_path / 'cache')
     a, _ = sf.read(str(pair['song']))
     assert np.sqrt(np.mean(a ** 2)) > 0.05
+
+
+def test_attenuation_is_capped_for_a_very_quiet_reference(tmp_path):
+    song, ref = tmp_path / 'song.wav', tmp_path / 'ref.wav'
+    sf.write(str(song), tone(10, 22050, 0.3), 22050)
+    sf.write(str(ref), tone(10, 22050, 7e-4, 300.0), 22050)  # about -65 LUFS, above the silence floor
+    alone = prepare_car_pair(song, None, DEFAULT_SETTINGS, tmp_path / 'c1')
+    pair = prepare_car_pair(song, ref, DEFAULT_SETTINGS, tmp_path / 'c2')
+    a0, _ = sf.read(str(alone['song']))
+    a, ra = sf.read(str(pair['song']))
+    b, _ = sf.read(str(pair['reference']))
+    assert SILENCE_FLOOR < lufs(b, ra) < -55  # reference really is quiet but not skipped
+    assert lufs(a0, ra) - lufs(a, ra) <= MAX_MATCH_ATTENUATION_DB + 0.1
