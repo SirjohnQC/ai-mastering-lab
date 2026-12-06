@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from .album_project import load_project
@@ -102,8 +102,6 @@ TEXT = {
                         'Check settings can’t be read ({error}): defaults are used.'),
     'save_failed': ('Impossible d’enregistrer ({error}). Vérifie le dossier settings.',
                     'Could not save ({error}). Check the settings folder.'),
-    'master_missing_step': ('Le master de « {title} » est introuvable : produis-la à nouveau sur l’onglet ALBUM.',
-                            'The master of “{title}” is missing: produce it again on the ALBUM tab.'),
     'checking_step': ('Vérification en cours ({n} sur {total})… attends la fin, puis écoute et note.',
                       'Checking ({n} of {total})… wait for it to finish, then listen and rate.'),
 }
@@ -329,6 +327,10 @@ class LearningPage(QWidget):
         self._check_errors: list[tuple[str, str]] = []
         self._library_ok = True
         self._building = False
+        self._closed = False  # after shutdown(): no new workers, late signals ignored
+        app = QApplication.instance()
+        if app is not None:  # embedded pages get no closeEvent when the app quits
+            app.aboutToQuit.connect(self.shutdown)
         self.setAcceptDrops(True)
         self.setStyleSheet(STYLE)
         self._build()
@@ -490,14 +492,8 @@ class LearningPage(QWidget):
             n, total = min(self.checking[0] + 1, self.checking[1]), self.checking[1]
             return NextStep('checking', TEXT['checking_step'][0].format(n=n, total=total),
                             TEXT['checking_step'][1].format(n=n, total=total), None, None)
-        step = next_step(self.library, self.project, self.state,
+        return next_step(self.library, self.project, self.state,
                          analyzing=self.analyzing, hashes=self.hashes)
-        if step.code == 'run_check' and step.track and not self.hashes.get(step.track):
-            title = next((t.get('title', '') for t in self.project.get('tracks', [])
-                          if t['path'] == step.track), '')
-            step = NextStep('reproduce', TEXT['master_missing_step'][0].format(title=title),
-                            TEXT['master_missing_step'][1].format(title=title), 'reproduce', step.track)
-        return step
 
     def _statuses(self) -> dict:
         out = {}
@@ -537,7 +533,10 @@ class LearningPage(QWidget):
 
     def _render_steps(self):
         entries = self.library.get('entries', [])
-        s1 = '✓' if any(e.get('analysis') is not None for e in entries) else ('⚠' if entries else '•')
+        if any(e.get('analysis') is not None for e in entries):
+            s1 = '✓'
+        else:  # waiting while the first analysis runs; ⚠ only once nothing could be analyzed
+            s1 = '⚠' if entries and self.analyzing is None else '•'
         s2 = '✓' if self.library.get('album_targets') or self.state.get('targets_skipped') is True else '•'
         tracks = self.project.get('tracks', [])
         checks = [self._current_check(t['path']) for t in tracks]
@@ -727,7 +726,7 @@ class LearningPage(QWidget):
             worker.run()
 
     def _start_analysis(self):
-        if not self._library_ok or self._analysis_worker is not None:
+        if self._closed or not self._library_ok or self._analysis_worker is not None:
             return
         todo = []
         for entry in self.library.get('entries', []):
@@ -752,10 +751,14 @@ class LearningPage(QWidget):
         self._launch(worker)
 
     def _on_analysis_progress(self, done, total):
+        if self._closed:
+            return
         self.analyzing = (done, total)
         self._update(library=False, emit=False)
 
     def _on_entry_done(self, updated):
+        if self._closed:
+            return
         key = _key(updated['path'])
         for i, entry in enumerate(self.library['entries']):
             if _key(entry['path']) == key:  # removed meanwhile: dropped
@@ -767,11 +770,13 @@ class LearningPage(QWidget):
     def _on_analysis_done(self):
         self._analysis_worker = None
         self.analyzing = None
+        if self._closed:
+            return
         self._update()
         self._start_analysis()  # songs added while analyzing
 
     def _run_check(self):
-        if self._check_worker is not None:
+        if self._closed or self._check_worker is not None:
             return
         rows = [t for t in self.project.get('tracks', []) if t.get('status') == 'qc_pass']
         if not rows:
@@ -790,10 +795,14 @@ class LearningPage(QWidget):
         self._launch(worker)
 
     def _on_check_progress(self, done, total):
+        if self._closed:
+            return
         self.checking = (done, total)
         self._update(library=False, emit=False)
 
     def _on_check_item(self, path, verdict, error):
+        if self._closed:
+            return
         if verdict is None:
             title = next((t.get('title', '') for t in self.project.get('tracks', [])
                           if t['path'] == path), path)
@@ -807,10 +816,17 @@ class LearningPage(QWidget):
     def _on_check_done(self):
         self._check_worker = None
         self.checking = None
+        if self._closed:
+            return
         self._update(library=False)
 
     def shutdown(self):
-        """Stop background work and wait for it; call before the window closes."""
+        """Stop background work for good and wait for it. Safe to call more than once."""
+        self._closed = True
         for worker in self.findChildren(QThread):
             worker.stop.set()
             worker.wait()
+
+    def closeEvent(self, event):
+        self.shutdown()
+        super().closeEvent(event)

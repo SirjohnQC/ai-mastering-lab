@@ -131,9 +131,13 @@ def test_no_tracks_means_go_album():
     assert step.code == 'go_album' and step.track is None
 
 
-def test_missing_hash_needs_check():
+def test_missing_master_hash_asks_reproduce():
+    # No hash for a produced track means its master file is gone: checking can't help.
     step = next_step(_lib(), _proj(_row()), _state(), analyzing=None, hashes={})
-    assert step.action == 'run_check' and step.track == 'A'
+    assert (step.code, step.action, step.track) == ('reproduce', 'reproduce', 'A')
+    assert 'Song A' in step.en and 'Song A' in step.fr and step.fr != step.en
+    s = _state(); store_check(s, 'A', _verdict('', 'incomplete', car=['reproduce'], car_state='no_vocal'))
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes={}).code == 'reproduce'
 
 
 def test_play_rate_names_song_and_earbuds_first():

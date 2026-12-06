@@ -219,3 +219,52 @@ def test_threaded_analysis_finishes_and_shuts_down(tmp_path, monkeypatch):
     assert page.library['entries'][0]['analysis'] == ANALYSIS
     assert page.next_step.action == 'tick_targets'
     page.close()
+
+
+def test_missing_master_shows_reproduce_step(tmp_path):
+    write_library(tmp_path, targets=[str(tmp_path / 'missing_ref.mp3')])
+    track, _ = write_album(tmp_path)
+    os.remove(track['result']['file'])
+    page = make_page(tmp_path)
+    opened = []
+    page.openAlbum.connect(lambda: opened.append(True))
+    assert (page.next_step.code, page.next_step.action) == ('reproduce', 'reproduce')
+    assert 'Song 1' in page.next_label.text()
+    page.next_button.click()
+    assert opened == [True]
+    page.close()
+
+
+def test_analysis_pending_marks_step_one_as_waiting(tmp_path, monkeypatch):
+    song = tmp_path / 'loved.wav'
+    sf.write(str(song), np.zeros((100, 2), dtype=np.float32), 22050)
+    page = make_page(tmp_path)
+    marks = []
+    monkeypatch.setattr(learning_ui, 'analyze_entry',
+                        lambda entry, settings: (marks.append(page.steps_label.text()),
+                                                 {**entry, 'analysis': ANALYSIS})[1])
+    page._add_paths([str(song)])
+    assert marks and '⚠' not in marks[0].split('·')[0] and '•' in marks[0].split('·')[0]
+    page.close()
+
+
+def test_no_restart_after_shutdown(tmp_path, monkeypatch):
+    song = tmp_path / 'loved.wav'
+    sf.write(str(song), np.zeros((100, 2), dtype=np.float32), 22050)
+    calls = []
+    monkeypatch.setattr(learning_ui, 'analyze_entry',
+                        lambda entry, settings: (calls.append(1), {**entry, 'analysis': ANALYSIS})[1])
+    page = make_page(tmp_path)
+    page.shutdown()
+    page._add_paths([str(song)])
+    page._on_analysis_done()
+    page._run_check()
+    assert calls == [] and page._analysis_worker is None and page._check_worker is None
+    page.close()
+
+
+def test_close_event_shuts_down_workers(tmp_path):
+    page = make_page(tmp_path)
+    page.show()
+    page.close()
+    assert page._closed

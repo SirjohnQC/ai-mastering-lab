@@ -131,7 +131,12 @@ def next_step(library: dict, project: dict, state: dict, *,
     checks: dict[str, dict] = {}
     for t in tracks:
         h = hashes.get(t['path'])
-        verdict = check_for(state, t['path'], h) if h else None
+        if not h:  # produced, but the master file can't be read: checking can't help
+            return _step('reproduce',
+                         f'Le master de « {t["title"]} » est introuvable ou illisible : produis-la à nouveau sur l’onglet ALBUM.',
+                         f'The master of “{t["title"]}” is missing or unreadable: produce it again on the ALBUM tab.',
+                         'reproduce', t['path'])
+        verdict = check_for(state, t['path'], h)
         if verdict is None:
             return _step('run_check',
                          f'Lance la vérification de « {t["title"]} ».',
