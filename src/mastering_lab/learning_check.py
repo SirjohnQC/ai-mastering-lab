@@ -151,8 +151,10 @@ def check_fingerprint(library: dict, settings: dict) -> str:
     def part(entries):
         return sorted([_key(e['path']), e.get('signature') or '', e.get('settings_hash') or '']
                       for e in entries)
+    # release/spectrum are checked live (never stored in a verdict): changing them must not stale it.
+    hashed = {k: v for k, v in settings.items() if k not in ('release', 'spectrum')}
     analyzed = [e for e in library.get('entries', []) if e.get('analysis') is not None]
-    data = {'targets': part(target_entries(library)), 'library': part(analyzed), 'settings': settings}
+    data = {'targets': part(target_entries(library)), 'library': part(analyzed), 'settings': hashed}
     return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode('utf-8')).hexdigest()
 
 

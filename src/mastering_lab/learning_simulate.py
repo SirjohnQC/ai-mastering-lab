@@ -21,6 +21,9 @@ DEFAULT_SETTINGS: dict = {
     'margins': {'vocal_db': 3.0, 'harsh_db': 1.5, 'bass_db': 2.0,
                 'mono_min_correlation': 0.0, 'mono_max_loss_db': 3.0, 'mono_max_vocal_drop_db': 3.0,
                 'rating_pass': 4},
+    'release': {'tp_ok_dbtp': -0.95, 'tp_block_dbtp': -0.5, 'lead_silence_s': 2.0,
+                'tail_silence_s': 10.0, 'min_length_s': 30.0, 'accept_lufs_min': -16.0,
+                'accept_lufs_max': -12.0, 'spotify_lufs': -14.0},
 }
 
 
