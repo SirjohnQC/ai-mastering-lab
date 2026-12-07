@@ -95,6 +95,27 @@ def _reasons(verdict: dict, row: str) -> list[str]:
     return list(verdict.get('rows', {}).get(row, {}).get('reasons', []))
 
 
+def song_status(track: dict, master_hash: str | None, verdict: dict | None) -> str:
+    """One honest word per album song for the ALBUM badges.
+
+    'pass', 'not_yet', 'not_rated', 'unchecked', 'reproduce', 'no_stems', 'no_vocal_stem'
+    or 'unproduced'. `verdict` must be the current one (None when missing or out of date).
+    """
+    if track.get('status') not in PRODUCED:
+        return 'unproduced'
+    if not master_hash:
+        return 'reproduce'
+    if verdict is None:
+        return 'unchecked'
+    if verdict.get('status') in ('pass', 'not_yet'):
+        return verdict['status']
+    car = _reasons(verdict, 'car')
+    for code in ('reproduce', 'no_stems', 'no_vocal_stem'):
+        if code in car:
+            return code
+    return 'unchecked' if 'no_references' in car else 'not_rated'
+
+
 def _first_failing(verdict: dict) -> str | None:
     for row in ('car', 'mono'):
         for code in _reasons(verdict, row):

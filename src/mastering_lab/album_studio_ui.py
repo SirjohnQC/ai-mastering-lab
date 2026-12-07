@@ -1331,9 +1331,16 @@ class AlbumStudioPage(QWidget):
         'pass': ('✅ Bon partout', '✅ Good everywhere'),
         'not_yet': ('⚠ Pas encore', '⚠ Not yet'),
         'not_rated': ('• Pas noté', '• Not rated'),
-        'no_verdict': ('• Pas noté', '• Not rated'),
-        'incomplete': ('• Pas noté', '• Not rated'),
+        'unchecked': ('• Pas vérifié', '• Not checked'),
+        'unproduced': ('• Pas vérifié', '• Not checked'),
+        'reproduce': ('• À produire à nouveau', '• Produce again'),
+        'no_stems': ('• Pas de stems', '• No stems'),
+        'no_vocal_stem': ('• Pas de piste voix', '• No vocal stem'),
+        'no_verdict': ('• Pas de verdict', '• No verdict'),
+        'incomplete': ('• Pas de verdict', '• No verdict'),
     }
+    # LEARNING steps whose fix is on the ALBUM tab: hinted here even though their button says "Go to ALBUM".
+    LEARNING_ALBUM_FIXES = ('fix_mix', 'no_vocal_stem', 'needs_review')
 
     def _learning_badge_text(self, path):
         status = getattr(self, '_learning_tracks', {}).get(path)
@@ -1355,7 +1362,7 @@ class AlbumStudioPage(QWidget):
         step = getattr(self, '_learning_step', None)
         action = getattr(step, 'action', None)
         code = getattr(step, 'code', '')
-        show = step is not None and action != 'go_album' and (
+        show = step is not None and (action != 'go_album' or code in self.LEARNING_ALBUM_FIXES) and (
             action is not None or code not in ('all_pass', 'done'))
         if show:
             text = self._album_text(getattr(step, 'fr', ''), getattr(step, 'en', ''))

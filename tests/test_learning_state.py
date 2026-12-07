@@ -193,3 +193,16 @@ def test_needs_review_master_counts_as_produced_and_gets_its_own_step():
     # a needs_review song whose master is gone is produced again, like any other
     step = next_step(_lib(), _proj(*rows), s, analyzing=None, hashes={'A': 'hA'})
     assert (step.code, step.track) == ('reproduce', 'B')
+
+
+def test_song_status_is_honest():
+    from mastering_lab.learning_state import song_status
+    row = _row()
+    assert song_status(_row(status='waiting'), None, None) == 'unproduced'
+    assert song_status(row, None, None) == 'reproduce'
+    assert song_status(row, 'hA', None) == 'unchecked'
+    assert song_status(row, 'hA', _verdict('hA', 'pass')) == 'pass'
+    assert song_status(row, 'hA', _verdict('hA', 'not_yet', car=['harsh'])) == 'not_yet'
+    for code in ('reproduce', 'no_stems', 'no_vocal_stem'):
+        assert song_status(row, 'hA', _verdict('hA', 'incomplete', car=[code], car_state='no_vocal')) == code
+    assert song_status(row, 'hA', _verdict('hA', 'incomplete')) == 'not_rated'

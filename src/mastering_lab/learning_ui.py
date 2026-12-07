@@ -18,7 +18,7 @@ from .learning_library import (_key, add_paths, analysis_settings_hash, analyze_
 from .learning_player import CarPlayer, prepare_car_pair
 from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
 from .learning_state import (PRODUCED, NextStep, check_for, load_state, next_step, ratings_for,
-                             save_state, set_rating, store_check)
+                             save_state, set_rating, song_status, store_check)
 from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
 from .ui_language import get_language
 
@@ -250,7 +250,7 @@ class _TrackBlock(QFrame):
 
 class LearningPage(QWidget):
     openAlbum = Signal()
-    statusChanged = Signal(object)  # {'tracks': {path: 'pass'|'not_yet'|'incomplete'}, 'next_step': NextStep}
+    statusChanged = Signal(object)  # {'tracks': {path: song_status(...)}, 'next_step': NextStep}
 
     def __init__(self, root: Path, parent=None, *, threaded: bool = True):
         super().__init__(parent)
@@ -471,11 +471,8 @@ class LearningPage(QWidget):
                          hashes=self.hashes, fingerprint=self._fingerprint())
 
     def _statuses(self) -> dict:
-        out = {}
-        for track in self.project.get('tracks', []):
-            verdict = self._current_check(track['path'])
-            out[track['path']] = verdict.get('status', 'incomplete') if verdict else 'incomplete'
-        return out
+        return {t['path']: song_status(t, self.hashes.get(t['path']), self._current_check(t['path']))
+                for t in self.project.get('tracks', [])}
 
     # ---- rendering ----------------------------------------------------
     def _update(self, *, library=True, emit=True):

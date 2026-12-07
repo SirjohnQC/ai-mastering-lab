@@ -143,7 +143,7 @@ def test_run_check_stores_verdicts_and_emits_status(tmp_path, monkeypatch):
     page.next_button.click()
     assert load_state(tmp_path)['checks'][track['path']]['master_hash'] == h
     assert page.next_step.action == 'play_rate'
-    assert seen[-1]['tracks'] == {track['path']: 'incomplete'}
+    assert seen[-1]['tracks'] == {track['path']: 'not_rated'}
     assert seen[-1]['next_step'].action == 'play_rate'
     page.close()
 
@@ -168,7 +168,7 @@ def test_rating_click_recomputes_stored_verdict(tmp_path):
     seen = []
     page.statusChanged.connect(seen.append)
     page.blocks[track['path']].stars['headphones'][4].click()
-    assert seen[-1]['tracks'][track['path']] == 'incomplete'
+    assert seen[-1]['tracks'][track['path']] == 'not_rated'
     page.blocks[track['path']].stars['earbuds'][3].click()
     stored = load_state(tmp_path)['checks'][track['path']]
     assert stored['status'] == 'pass'

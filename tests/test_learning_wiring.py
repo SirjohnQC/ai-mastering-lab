@@ -165,3 +165,31 @@ def test_reopening_learning_tab_picks_up_a_fixed_library(window, tmp_path):
     window.workspace.setCurrentWidget(window.learning)
     assert window.learning.next_step.code == 'add_songs'
     assert window.learning.add_button.isEnabled()
+
+
+def _badges(page):
+    from PySide6.QtWidgets import QLabel
+    return [lbl.text() for lbl in page.track_list.findChildren(QLabel)]
+
+
+@pytest.mark.parametrize('status,english', [('not_rated', 'Not rated'), ('unchecked', 'Not checked'),
+                                            ('reproduce', 'Produce again'), ('no_stems', 'No stems'),
+                                            ('unproduced', 'Not checked')])
+def test_card_badge_names_the_real_state(window, monkeypatch, status, english):
+    from mastering_lab import album_studio_ui
+    monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'en')
+    page = window.album
+    page.project['tracks'] = [{'path': 'a.wav', 'title': 'A', 'kind': 'stems', 'status': 'waiting'}]
+    page.set_learning_status({'a.wav': status}, NextStep('x', 'x', 'x', None, None))
+    texts = _badges(page)
+    assert any(english in t for t in texts)
+    if english != 'Not rated':
+        assert not any('Not rated' in t for t in texts)
+
+
+@pytest.mark.parametrize('code', ['fix_mix', 'no_vocal_stem', 'needs_review'])
+def test_hint_shown_for_album_side_fixes(window, code):
+    page = window.album
+    page.set_learning_status({}, NextStep(code, 'Corrige', 'Fix it', 'go_album', 'a.wav'))
+    assert page.learning_hint.isVisibleTo(page)
+    assert 'Fix it' in page.learning_hint_text.text() or 'Corrige' in page.learning_hint_text.text()
