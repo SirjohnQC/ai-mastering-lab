@@ -11,17 +11,22 @@ from collections import namedtuple
 from pathlib import Path
 
 from .learning_check import REASON_TEXT, _NON_FAILING
+from .plugin_suggest import load_installed, normalize
+from .release_report import report_for
+from .release_rules import overall, qc_sort
 
 SYSTEMS = ('headphones', 'earbuds')
 # Statuses of an album song with a rendered master. 'needs_review' masters failed the album QC
 # but exist: they are checked and rated like the others, and their QC review is its own step.
 PRODUCED = ('qc_pass', 'needs_review')
 
+_NO_REPORT = object()  # report not passed at all: a pre-release caller (until the UI passes it)
+
 NextStep = namedtuple('NextStep', 'code fr en action track')
 
 
 def _empty() -> dict:
-    return {'schema': 1, 'ratings': {}, 'checks': {}}
+    return {'schema': 1, 'ratings': {}, 'checks': {}, 'release': {}, 'vocal_skipped': {}, 'spectrum_seen': {}}
 
 
 def state_path(root) -> Path:
@@ -36,7 +41,7 @@ def load_state(root) -> dict:
     if not isinstance(data, dict):
         return _empty()
     data.setdefault('schema', 1)
-    for key in ('ratings', 'checks'):
+    for key in ('ratings', 'checks', 'release', 'vocal_skipped', 'spectrum_seen'):
         if not isinstance(data.get(key), dict):
             data[key] = {}
     return data
@@ -87,6 +92,26 @@ def check_for(state: dict, track_path: str, master_hash: str, fingerprint: str |
     return verdict
 
 
+def set_vocal_skipped(state: dict, track_path: str, skipped: bool) -> None:
+    store = state.setdefault('vocal_skipped', {})
+    if skipped:
+        store[track_path] = True
+    else:
+        store.pop(track_path, None)
+
+
+def vocal_skipped(state: dict, track_path: str) -> bool:
+    return bool((state.get('vocal_skipped') or {}).get(track_path))
+
+
+def mark_spectrum_seen(state: dict, master_hash: str) -> None:
+    state.setdefault('spectrum_seen', {})[master_hash] = True
+
+
+def spectrum_seen(state: dict, master_hash: str) -> bool:
+    return bool((state.get('spectrum_seen') or {}).get(master_hash))
+
+
 def _step(code, fr, en, action, track=None) -> NextStep:
     return NextStep(code, fr, en, action, track)
 
@@ -95,11 +120,71 @@ def _reasons(verdict: dict, row: str) -> list[str]:
     return list(verdict.get('rows', {}).get(row, {}).get('reasons', []))
 
 
-def song_status(track: dict, master_hash: str | None, verdict: dict | None) -> str:
+_PEAK_ROWS = ('true_peak', 'clipping')
+
+
+def _track_result(track: dict) -> dict:
+    result = dict(track.get('result') or {})
+    result.setdefault('status', track.get('status'))
+    return result
+
+
+def _release_block(track: dict, report: dict):
+    """Why this checked master can't be uploaded: ('peak'|'loudness'|'rule'|'spectrum', detail) or None.
+
+    detail is the blocking rule row or spectrum finding (None for peak/loudness from the QC sort).
+    """
+    blocks = [r for r in report.get('rules') or [] if r.get('severity') == 'block']
+    if any(r.get('code') in _PEAK_ROWS for r in blocks):
+        return 'peak', None
+    qc, why = qc_sort(_track_result(track))
+    if qc == 'blocked' and why == 'peak':
+        return 'peak', None
+    if qc == 'blocked' and why == 'loudness':
+        return 'loudness', None
+    if blocks or overall(report.get('rules') or []) == 'block':
+        return 'rule', blocks[0] if blocks else None
+    if qc == 'blocked':
+        return 'rule', None
+    for f in report.get('spectrum') or []:
+        if f.get('severity') == 'block':
+            return 'spectrum', f
+    return None
+
+
+_SHORT = {'peak': ('crête (true peak) trop haute', 'true peak too high'),
+          'loudness': ('volume loin de la cible', 'loudness far from the target')}
+
+
+def blocked_reasons(project: dict, state: dict, hashes: dict, key: str) -> dict:
+    """{track path: (fr, en)} short reason, for each song whose current report blocks the upload."""
+    out = {}
+    for t in project.get('tracks', []):
+        report = report_for(state, t['path'], hashes.get(t['path']), key)
+        if not report or report.get('error'):
+            continue
+        block = _release_block(t, report)
+        if block is None:
+            continue
+        kind, detail = block
+        if kind in _SHORT:
+            out[t['path']] = _SHORT[kind]
+        elif detail:
+            out[t['path']] = (detail.get('fr', ''), detail.get('en', ''))
+        else:
+            out[t['path']] = ('contrôle qualité non passé', 'quality check not passed')
+    return out
+
+
+def song_status(track: dict, master_hash: str | None, verdict: dict | None, *,
+                report=_NO_REPORT, vocal_skipped: bool = False) -> str:
     """One honest word per album song for the ALBUM badges.
 
-    'pass', 'not_yet', 'not_rated', 'unchecked', 'reproduce', 'no_stems', 'no_vocal_stem'
-    or 'unproduced'. `verdict` must be the current one (None when missing or out of date).
+    'ready', 'checking', 'release_blocked', 'pass', 'print_failed', 'not_yet', 'not_rated', 'unchecked',
+    'reproduce', 'no_stems' or 'unproduced'. `verdict` must be the current one (None when missing
+    or out of date) and `report` the current release report (None while it is being made; left
+    out entirely, a passing verdict stays plain 'pass' like before the release check existed).
+    An instrumental or a cappella song passes: it is not a status of its own.
     """
     if track.get('status') not in PRODUCED:
         return 'unproduced'
@@ -107,13 +192,36 @@ def song_status(track: dict, master_hash: str | None, verdict: dict | None) -> s
         return 'reproduce'
     if verdict is None:
         return 'unchecked'
-    if verdict.get('status') in ('pass', 'not_yet'):
-        return verdict['status']
+    if verdict.get('status') == 'pass':
+        if report is _NO_REPORT:
+            return 'pass'
+        if report is None:
+            return 'checking'
+        if report.get('error') or _release_block(track, report) is not None:
+            return 'release_blocked'
+        return 'ready'
+    if verdict.get('status') == 'not_yet':
+        return 'not_yet'
     car = _reasons(verdict, 'car')
-    for code in ('reproduce', 'no_stems', 'no_vocal_stem'):
+    for code in ('reproduce', 'no_stems'):
         if code in car:
             return code
+    if 'print_failed' in car and not vocal_skipped:
+        return 'print_failed'
     return 'unchecked' if 'no_references' in car else 'not_rated'
+
+
+def ready_summary(project: dict, statuses: dict, blocked_reasons: dict) -> tuple[str, str]:
+    """('Prêts à envoyer : 3 sur 4 · …', 'Ready to upload: 3 of 4 · Song 2: true peak too high')."""
+    tracks = project.get('tracks', [])
+    ready = sum(1 for t in tracks if statuses.get(t['path']) == 'ready')
+    fr = f'Prêtes à envoyer : {ready} sur {len(tracks)}'
+    en = f'Ready to upload: {ready} of {len(tracks)}'
+    for n, t in enumerate(tracks, 1):
+        if t['path'] in blocked_reasons:
+            why_fr, why_en = blocked_reasons[t['path']]
+            return f'{fr} · Chanson {n} : {why_fr}', f'{en} · Song {n}: {why_en}'
+    return fr, en
 
 
 def _first_failing(verdict: dict) -> str | None:
@@ -125,7 +233,8 @@ def _first_failing(verdict: dict) -> str | None:
 
 
 def next_step(library: dict, project: dict, state: dict, *,
-              analyzing: tuple[int, int] | None, hashes: dict, fingerprint: str | None = None) -> NextStep:
+              analyzing: tuple[int, int] | None, hashes: dict, fingerprint: str | None = None,
+              report_key: str | None = None) -> NextStep:
     """The one thing the owner should do now. The first matching rule wins."""
     entries = library.get('entries', [])
     if not entries:
@@ -185,12 +294,14 @@ def next_step(library: dict, project: dict, state: dict, *,
                      f'« {t["title"]} » est en stéréo sans pistes séparées : ajoute les stems pour pouvoir vérifier la voix.',
                      f'“{t["title"]}” is plain stereo without stems: add the stems so the vocal can be checked.',
                      'add_stems', t['path'])
-    t = car_has('no_vocal_stem')
-    if t:
-        return _step('no_vocal_stem',
-                     f'« {t["title"]} » n’a pas de piste voix reconnue : nomme le fichier voix avec « voix » ou « vocal » dans son nom, puis produis à nouveau sur l’onglet ALBUM.',
-                     f'“{t["title"]}” has no recognized vocal stem: name the vocal file so it contains “vocal” or “voix”, then produce again on the ALBUM tab.',
-                     'go_album', t['path'])
+    for n, t in enumerate(tracks, 1):
+        car = checks[t['path']].get('rows', {}).get('car', {})
+        if 'print_failed' in car.get('reasons', []) and not vocal_skipped(state, t['path']):
+            reason = car.get('print_error') or '?'
+            return _step('print_failed',
+                         f'Impossible de préparer la vérification de la voix de la chanson {n} : {reason}.',
+                         f'Couldn\'t prepare Song {n}\'s vocal check: {reason}.',
+                         'print_failed', t['path'])
 
     for t in tracks:
         rated = ratings_for(state, t['path'], hashes[t['path']])
@@ -220,15 +331,79 @@ def next_step(library: dict, project: dict, state: dict, *,
                      f'“{t["title"]}” is not there yet: {why_en} {later_en}',
                      'hear_car' if car_failed else 'go_album', t['path'])
 
-    for n, t in enumerate(tracks, 1):
-        if t.get('status') == 'needs_review':
-            return _step('needs_review',
-                         f'Vérifie le contrôle qualité de la chanson {n} (« {t["title"]} ») sur l’onglet ALBUM : son master ne l’a pas passé.',
-                         f'Review the QC of Song {n} (“{t["title"]}”) on the ALBUM tab: its master did not pass it.',
-                         'go_album', t['path'])
+    if report_key is not None:
+        step = _release_step(tracks, state, hashes, report_key)
+        if step:
+            return step
 
     n = len(tracks)
-    return _step('done',
-                 f'{"Les" if n > 1 else "La"} {n} chanson{"s sont bonnes" if n > 1 else " est bonne"} partout. Ensuite : Vérifier et exporter sur l’onglet ALBUM.',
-                 f'All {n} songs are good everywhere. Next: Check & export on the ALBUM tab.',
-                 'go_album')
+    if n == 1:
+        fr = 'Ta chanson est prête à être envoyée. Ensuite : Vérifier et exporter sur l’onglet ALBUM.'
+        en = 'Your song is ready to upload. Next: Check & export on the ALBUM tab.'
+    else:
+        fr = f'Les {n} chansons sont prêtes à être envoyées. Ensuite : Vérifier et exporter sur l’onglet ALBUM.'
+        en = f'All {n} songs are ready to upload. Next: Check & export on the ALBUM tab.'
+    return _step('done', fr, en, 'go_album')
+
+
+def _has_pro_l2() -> bool:
+    return any('prol2' in normalize(name) for name in load_installed() or [])
+
+
+def _blocked_step(n: int, t: dict, kind: str, detail) -> NextStep:
+    again_fr, again_en = 'Produis-la à nouveau sur l’onglet ALBUM.', 'Produce it again on the ALBUM tab.'
+    if kind == 'peak':
+        pro_l2 = _has_pro_l2()
+        fr = (f'Chanson {n} : le true peak est trop haut pour le streaming, même après un nouvel essai automatique. '
+              'Le mix crête trop fort avant le mastering : baisse le groupe le plus fort sur l’onglet ALBUM'
+              f'{" (ou utilise Pro-L 2 dessus)" if pro_l2 else ""}, puis produis à nouveau.')
+        en = (f'Song {n}: true peak too high for streaming, even after an automatic retry. '
+              'The mix peaks too hard before mastering: lower the loudest group on the ALBUM tab'
+              f'{" (or use Pro-L 2 on it)" if pro_l2 else ""}, then produce again.')
+    elif kind == 'loudness':
+        lufs = (t.get('result') or {}).get('output_lufs')
+        txt = f'{lufs:.1f}' if isinstance(lufs, (int, float)) and not isinstance(lufs, bool) else '?'
+        fr = f'Chanson {n} : le volume est loin de la cible ({txt} LUFS). {again_fr}'
+        en = f'Song {n}: loudness is far from the target ({txt} LUFS). {again_en}'
+    else:
+        why_fr = (detail or {}).get('fr') or 'Le contrôle qualité n’est pas passé.'
+        why_en = (detail or {}).get('en') or 'The quality check did not pass.'
+        fr, en = f'Chanson {n} : {why_fr} {again_fr}', f'Song {n}: {why_en} {again_en}'
+    return _step('release_blocked', fr, en, 'go_album', t['path'])
+
+
+def _release_step(tracks: list, state: dict, hashes: dict, key: str) -> NextStep | None:
+    """Release checking, errors, blocks and the spectrum look, in that order (None when all clear)."""
+    reports = {}
+    for n, t in enumerate(tracks, 1):
+        report = report_for(state, t['path'], hashes[t['path']], key)
+        if report is None:
+            return _step('release_checking',
+                         f'Vérification de la chanson {n} avant l’envoi… tu peux continuer à travailler.',
+                         f'Checking Song {n} for upload… you can keep working.', None, t['path'])
+        if report.get('error'):
+            err = report['error']
+            return _step('release_error',
+                         f'Impossible de vérifier la chanson {n} avant l’envoi ({err}). Produis-la à nouveau sur l’onglet ALBUM.',
+                         f'Couldn\'t check Song {n} for upload ({err}). Produce it again on the ALBUM tab.',
+                         'reproduce', t['path'])
+        reports[t['path']] = report
+    for n, t in enumerate(tracks, 1):
+        block = _release_block(t, reports[t['path']])
+        if block:
+            return _blocked_step(n, t, *block)
+    for n, t in enumerate(tracks, 1):
+        report = reports[t['path']]
+        if spectrum_seen(state, hashes[t['path']]):
+            continue
+        finding = next((f for f in report.get('spectrum') or [] if f.get('severity') == 'warn'), None)
+        if finding is None:
+            continue
+        sug = finding.get('suggestion') or {}
+        fix_fr = (sug.get('fr') or 'un réglage doux avec un égaliseur ou un filtre').rstrip('.')
+        fix_en = (sug.get('en') or 'a gentle fix with an EQ or a filter').rstrip('.')
+        return _step('review_spectrum',
+                     f'La chanson {n} a un point à regarder : {finding.get("fr", "")} Regarde-le : ▶ / image. Correction suggérée : {fix_fr}.',
+                     f'Song {n} has something to look at: {finding.get("en", "")} Look at it: ▶ / picture. Suggested fix: {fix_en}.',
+                     'review_spectrum', t['path'])
+    return None

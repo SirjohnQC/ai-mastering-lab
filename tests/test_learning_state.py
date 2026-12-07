@@ -7,8 +7,11 @@ from mastering_lab.learning_state import (
     set_rating, state_path, store_check)
 
 
+_EMPTY = {'schema': 1, 'ratings': {}, 'checks': {}, 'release': {}, 'vocal_skipped': {}, 'spectrum_seen': {}}
+
+
 def test_state_roundtrip_and_default(tmp_path):
-    assert load_state(tmp_path) == {'schema': 1, 'ratings': {}, 'checks': {}}
+    assert load_state(tmp_path) == _EMPTY
     s = load_state(tmp_path)
     set_rating(s, 'A', 'h1', 'earbuds', 3)
     save_state(tmp_path, s)
@@ -16,7 +19,7 @@ def test_state_roundtrip_and_default(tmp_path):
     assert not list(state_path(tmp_path).parent.glob('*.tmp'))
     assert load_state(tmp_path) == s
     state_path(tmp_path).write_text('{broken', encoding='utf-8')
-    assert load_state(tmp_path) == {'schema': 1, 'ratings': {}, 'checks': {}}
+    assert load_state(tmp_path) == _EMPTY
 
 
 def test_rating_survives_identical_rerender_and_resets_on_change():
@@ -163,7 +166,7 @@ def test_done_uses_real_count():
         _rated(s, p, 'h' + p); store_check(s, p, _verdict('h' + p))
     step = next_step(_lib(), _proj(_row('A'), _row('B'), _row('C')), s, analyzing=None,
                      hashes={'A': 'hA', 'B': 'hB', 'C': 'hC'})
-    assert step.en == 'All 3 songs are good everywhere. Next: Check & export on the ALBUM tab.'
+    assert step.en == 'All 3 songs are ready to upload. Next: Check & export on the ALBUM tab.'
 
 
 def test_out_of_date_fingerprint_asks_run_check():
@@ -179,7 +182,7 @@ def test_out_of_date_fingerprint_asks_run_check():
                      fingerprint='f1').code == 'done'
 
 
-def test_needs_review_master_counts_as_produced_and_gets_its_own_step():
+def test_needs_review_master_counts_as_produced():
     rows = (_row('A'), _row('B', status='needs_review', title='Song B'))
     hashes = {'A': 'hA', 'B': 'hB'}
     step = next_step(_lib(), _proj(*rows), _state(), analyzing=None, hashes=hashes)
@@ -187,9 +190,7 @@ def test_needs_review_master_counts_as_produced_and_gets_its_own_step():
     s = _state()
     for p in ('A', 'B'):
         _rated(s, p, 'h' + p); store_check(s, p, _verdict('h' + p))
-    step = next_step(_lib(), _proj(*rows), s, analyzing=None, hashes=hashes)
-    assert (step.code, step.action, step.track) == ('needs_review', 'go_album', 'B')
-    assert 'Song 2' in step.en and 'QC' in step.en and 'chanson 2' in step.fr and step.fr != step.en
+    assert next_step(_lib(), _proj(*rows), s, analyzing=None, hashes=hashes).code == 'done'
     # a needs_review song whose master is gone is produced again, like any other
     step = next_step(_lib(), _proj(*rows), s, analyzing=None, hashes={'A': 'hA'})
     assert (step.code, step.track) == ('reproduce', 'B')
@@ -201,8 +202,10 @@ def test_song_status_is_honest():
     assert song_status(_row(status='waiting'), None, None) == 'unproduced'
     assert song_status(row, None, None) == 'reproduce'
     assert song_status(row, 'hA', None) == 'unchecked'
-    assert song_status(row, 'hA', _verdict('hA', 'pass')) == 'pass'
+    assert song_status(row, 'hA', _verdict('hA', 'pass')) == 'pass'  # no report passed: pre-release caller
+    assert song_status(row, 'hA', _verdict('hA', 'pass'), report=None) == 'checking'
+    assert song_status(row, 'hA', _verdict('hA', 'pass'), report={'rules': [], 'spectrum': []}) == 'ready'
     assert song_status(row, 'hA', _verdict('hA', 'not_yet', car=['harsh'])) == 'not_yet'
-    for code in ('reproduce', 'no_stems', 'no_vocal_stem'):
+    for code in ('reproduce', 'no_stems'):
         assert song_status(row, 'hA', _verdict('hA', 'incomplete', car=[code], car_state='no_vocal')) == code
     assert song_status(row, 'hA', _verdict('hA', 'incomplete')) == 'not_rated'

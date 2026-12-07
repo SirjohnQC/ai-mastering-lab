@@ -1,0 +1,145 @@
+from mastering_lab import learning_state
+from mastering_lab.learning_state import (
+    mark_spectrum_seen, next_step, ready_summary, set_vocal_skipped, song_status, spectrum_seen,
+    store_check, vocal_skipped)
+from mastering_lab.release_report import store_report
+from tests.test_learning_state import _lib, _proj, _rated, _row, _state, _verdict
+
+H = {'A': 'hA'}
+KEY = 'k'
+
+
+def _clean(h='hA', **kw):
+    r = {'master_hash': h, 'key': KEY, 'rules': [], 'spectrum': [], 'proposals': [], 'png': None, 'error': None}
+    r.update(kw)
+    return r
+
+
+def _passing(report=None, row=None, key=KEY):
+    s = _state(); _rated(s); store_check(s, 'A', _verdict('hA'))
+    if report is not None:
+        store_report(s, 'A', report)
+    return next_step(_lib(), _proj(row or _row()), s, analyzing=None, hashes=H, report_key=key), s
+
+
+def _rule(code, severity):
+    return {'code': code, 'severity': severity, 'fr': f'{code} fr', 'en': f'{code} en'}
+
+
+def test_order_print_failed_before_rating(monkeypatch):
+    s = _state(); store_check(s, 'A', _verdict('hA', 'incomplete', car=['print_failed'], car_state='no_vocal'))
+    s['checks']['A']['rows']['car']['print_error'] = 'FFmpeg missing'
+    step = next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H)
+    assert (step.code, step.action, step.track) == ('print_failed', 'print_failed', 'A')
+    assert "Couldn't prepare Song 1's vocal check: FFmpeg missing." == step.en
+
+
+def test_skip_moves_past_print_failed():
+    s = _state(); _rated(s)
+    store_check(s, 'A', _verdict('hA', 'pass', car=['print_failed'], car_state='pass'))
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H).code == 'print_failed'
+    set_vocal_skipped(s, 'A', True)
+    assert vocal_skipped(s, 'A')
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H).code == 'done'
+    set_vocal_skipped(s, 'A', False)
+    assert not vocal_skipped(s, 'A')
+
+
+def test_release_checking_then_ready():
+    step, s = _passing()
+    assert (step.code, step.action) == ('release_checking', None)
+    assert 'Song 1' in step.en and 'keep working' in step.en
+    store_report(s, 'A', _clean())
+    step = next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H, report_key=KEY)
+    assert step.code == 'done' and 'ready to upload' in step.en
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H, report_key='other').code == 'release_checking'
+
+
+def test_release_blocked_peak_text_no_produce_loop(monkeypatch):
+    monkeypatch.setattr(learning_state, 'load_installed', lambda: ['FabFilter Pro-L 2'])
+    step, _ = _passing(_clean(rules=[_rule('true_peak', 'block')]))
+    assert (step.code, step.action, step.track) == ('release_blocked', 'go_album', 'A')
+    assert 'retry' in step.en and 'Pro-L 2' in step.en and step.action != 'reproduce'
+    monkeypatch.setattr(learning_state, 'load_installed', lambda: None)
+    step, _ = _passing(_clean(rules=[_rule('clipping', 'block')]))
+    assert 'retry' in step.en and 'Pro-L 2' not in step.en
+
+
+def test_release_blocked_loudness_and_other_rules():
+    row = _row(); row['status'] = 'needs_review'; row['result'] = {'file': 'A.wav', 'output_lufs': -25.0,
+                                                                    'output_true_peak_dbtp': -3.0}
+    step, _ = _passing(_clean(), row=row)
+    assert step.code == 'release_blocked' and '-25.0 LUFS' in step.en and 'far from the target' in step.en
+    step, _ = _passing(_clean(rules=[_rule('silent', 'block')]))
+    assert step.en == 'Song 1: silent en Produce it again on the ALBUM tab.'
+
+
+def test_v030_needs_review_loudness_only_reaches_ready():
+    row = _row(status='needs_review')
+    row['result'] = {'file': 'A.wav', 'output_lufs': -15.2, 'output_true_peak_dbtp': -1.0,
+                     'output_sample_peak_dbfs': -1.2}
+    step, _ = _passing(_clean(), row=row)
+    assert step.code == 'done'
+
+
+def test_review_spectrum_once_per_master():
+    finding = {'code': 'resonance', 'severity': 'warn', 'fr': 'Une fréquence résonne.',
+               'en': 'A tone rings at 3.2 kHz.', 'suggestion': {'fr': 'Utilise Pro-Q 4', 'en': 'Use Pro-Q 4'}}
+    step, s = _passing(_clean(spectrum=[finding]))
+    assert (step.code, step.action, step.track) == ('review_spectrum', 'review_spectrum', 'A')
+    assert 'A tone rings' in step.en and 'Use Pro-Q 4' in step.en
+    mark_spectrum_seen(s, 'hA')
+    assert spectrum_seen(s, 'hA') and not spectrum_seen(s, 'hB')
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H, report_key=KEY).code == 'done'
+
+
+def test_spectrum_block_finding_blocks():
+    step, _ = _passing(_clean(spectrum=[{'code': 'x', 'severity': 'block', 'fr': 'f', 'en': 'bad tone.'}]))
+    assert step.code == 'release_blocked' and 'bad tone.' in step.en
+
+
+def test_report_error_is_a_step():
+    step, _ = _passing(_clean(error='FFmpeg missing'))
+    assert (step.code, step.action) == ('release_error', 'reproduce')
+    assert 'FFmpeg missing' in step.en and 'Produce it again on the ALBUM tab.' in step.en
+
+
+def test_without_report_key_old_behaviour():
+    step, _ = _passing(key=None)
+    assert step.code == 'done'
+
+
+def test_song_status_release_values():
+    row, v = _row(), _verdict('hA')
+    assert song_status(row, 'hA', v, report=None) == 'checking'
+    assert song_status(row, 'hA', v, report=_clean()) == 'ready'
+    assert song_status(row, 'hA', v, report=_clean(rules=[_rule('true_peak', 'block')])) == 'release_blocked'
+    pf = _verdict('hA', 'incomplete', car=['print_failed'], car_state='no_vocal')
+    assert song_status(row, 'hA', pf) == 'print_failed'
+    assert song_status(row, 'hA', pf, vocal_skipped=True) == 'not_rated'
+
+
+def test_ready_summary():
+    project = _proj(*(_row(p, title=p) for p in 'ABCD'))
+    statuses = {'A': 'ready', 'B': 'release_blocked', 'C': 'ready', 'D': 'ready'}
+    assert ready_summary(project, statuses, {'B': ('true peak trop haut', 'true peak too high')}) == (
+        'Prêtes à envoyer : 3 sur 4 · Chanson 2 : true peak trop haut',
+        'Ready to upload: 3 of 4 · Song 2: true peak too high')
+    fr, en = ready_summary(project, {p: 'ready' for p in 'ABCD'}, {})
+    assert en == 'Ready to upload: 4 of 4' and fr != en
+
+
+def test_all_new_steps_bilingual():
+    steps = []
+    s = _state(); store_check(s, 'A', _verdict('hA', 'incomplete', car=['print_failed'], car_state='no_vocal'))
+    steps.append(next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H))
+    steps.append(_passing()[0])
+    steps.append(_passing(_clean(rules=[_rule('true_peak', 'block')]))[0])
+    steps.append(_passing(_clean(rules=[_rule('silent', 'block')]))[0])
+    steps.append(_passing(_clean(error='boom'))[0])
+    steps.append(_passing(_clean(spectrum=[{'code': 'r', 'severity': 'warn', 'fr': 'fr x.', 'en': 'en x.'}]))[0])
+    steps.append(_passing(_clean())[0])
+    for step in steps:
+        assert step.fr.strip() and step.en.strip() and step.fr != step.en, step.code
+    assert [x.code for x in steps] == ['print_failed', 'release_checking', 'release_blocked',
+                                       'release_blocked', 'release_error', 'review_spectrum', 'done']
