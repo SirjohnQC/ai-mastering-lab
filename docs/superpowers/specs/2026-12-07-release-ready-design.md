@@ -1,6 +1,6 @@
 # Release-ready: clear report, spectrum check, plugin suggestions, and the Learning follow-ups (design)
 
-Status: design. The owner said "good for all your decisions", so the calls below are Claude's and the owner can correct any of them. Next step after approval: the implementation plan. It builds on the Learning tab, v0.30.0 (`2026-12-06-learning-tab-project1-design.md`).
+Status: APPROVED by the owner on 2026-12-07. The owner said "good for all your decisions", so the calls below are Claude's. Next step after approval: the implementation plan. It builds on the Learning tab, v0.30.0 (`2026-12-06-learning-tab-project1-design.md`).
 
 ## Intent
 
@@ -215,3 +215,23 @@ For example: "Vocal gets buried in the car. Try Pulsar Vocal Studio or Nectar 4 
    - Tail silence ⓘ at > 10 s and length ⓘ at < 30 s replace the old warnings.
 9. **When things are analysed.** The spectrum and release analysis runs from LEARNING's existing refresh (at startup, when the tab opens, after a batch), in the background, cached by master hash. Songs not analysed yet show "checking…" and never "not ready". ALBUM's summary reads the cached results.
 10. **Merge.** `main` already equals this branch (`d19a0ca`). The finished work is fast-forwarded to `main` and pushed, as the owner asked. This spec is committed with the work.
+
+## Added at approval: findings are fixes the AI can apply later
+
+The owner's goal is a workflow in which the AI analyses and fixes the pre-master, the owner adjusts, and the AI then masters to a professional, deliverable grade. This design is step 1 of that path: the AI's "eyes". To prepare for step 2, every "could sound better" item and every spectrum finding is also stored as a **structured fix proposal**, not only as text:
+
+```json
+{"code": "resonance", "target": "master" | "<stem group>", "plugin": "FabFilter Pro-Q 4",
+ "action": "dynamic_notch", "params": {"freq_hz": 3200, "q": 8, "gain_db": -4},
+ "evidence": {"times": [[42.0, 70.0]], "prominence_db": 14.2}, "severity": "warn"}
+```
+
+- Proposals are stored with the check result in `learning_state.json`, keyed by master hash.
+- `params` use a small fixed vocabulary per action, bounded like Hermes's EQ moves. A later step can then validate them and run them through the existing plugin host (`fx_chain` / `render_approved_eq`).
+- Nothing applies them in this project.
+
+Roadmap, for context only and not in scope:
+2. AI pre-master: per-stem, per-instrument fixes on the installed plugins, kept only if re-measuring shows an improvement.
+3. A handover screen where the owner keeps, adjusts or undoes each fix with A/B before mastering.
+4. AI master: tonal balance toward the references, then Pro-L 2 and the release check.
+5. A learning loop: ratings, car checks and keep/undo decisions train the AI.
