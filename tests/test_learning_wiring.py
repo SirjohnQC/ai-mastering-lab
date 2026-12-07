@@ -35,7 +35,8 @@ def test_learning_tab_sits_after_song(window):
     texts = tab_texts(window)
     assert texts[:3] == ['ALBUM', 'SONG', 'LEARNING']
     assert texts[3:] == ['ADVANCED  ·  STEM+ Console', 'ADVANCED  ·  Reference EQ']
-    assert 'good-everywhere' in window.workspace.tabToolTip(2)
+    tip = window.workspace.tabToolTip(2)
+    assert 'good-everywhere' in tip or 'bon partout' in tip
 
 
 def test_references_button_opens_learning(window):
@@ -193,3 +194,24 @@ def test_hint_shown_for_album_side_fixes(window, code):
     page.set_learning_status({}, NextStep(code, 'Corrige', 'Fix it', 'go_album', 'a.wav'))
     assert page.learning_hint.isVisibleTo(page)
     assert 'Fix it' in page.learning_hint_text.text() or 'Corrige' in page.learning_hint_text.text()
+
+
+@pytest.mark.parametrize('lang', ['fr', 'en'])
+def test_learning_tooltip_status_error_and_reference_hint_follow_language(window, monkeypatch, lang):
+    from mastering_lab import album_studio_ui, ui_language
+    monkeypatch.setattr(ui_language, 'get_language', lambda: lang)
+    monkeypatch.setattr(album_studio_ui, 'get_language', lambda: lang)
+    window._language_changed(lang)
+    tip = window.workspace.tabToolTip(window.workspace.indexOf(window.learning))
+    hint = window.album.reference_hint.text()
+    assert 'LEARNING' in hint and 'guider le choix du prémix puis' not in hint
+    if lang == 'en':
+        assert tip == 'Songs you love and the good-everywhere check.' and 'now live in the LEARNING tab' in hint
+    else:
+        assert 'bon partout' in tip and 'maintenant dans l’onglet LEARNING' in hint
+    monkeypatch.setattr(window.album, 'set_learning_status',
+                        lambda *a: (_ for _ in ()).throw(RuntimeError('boom')))
+    window._learning_status_changed({'tracks': {}, 'next_step': None})
+    message = window.statusBar().currentMessage()
+    assert 'boom' in message
+    assert message.startswith('LEARNING status not shown' if lang == 'en' else 'Statut LEARNING non affiché')

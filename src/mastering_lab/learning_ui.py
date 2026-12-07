@@ -377,7 +377,8 @@ class LearningPage(QWidget):
 
         layout.addWidget(self._label('check_title', 'font-size:16px;font-weight:700'))
         ref_row = QHBoxLayout()
-        ref_row.addWidget(self._label('car_ref_label', f'color:{MUTED}'))
+        self.ref_label = self._label('car_ref_label', f'color:{MUTED}')
+        ref_row.addWidget(self.ref_label)
         self.ref_combo = QComboBox()
         self.ref_combo.setMinimumWidth(260)
         self.ref_combo.currentIndexChanged.connect(self._on_ref_changed)
@@ -614,6 +615,7 @@ class LearningPage(QWidget):
                 self.ref_combo.setCurrentIndex(self.ref_combo.count() - 1)
         self.ref_combo.blockSignals(False)
         self.ref_combo.setVisible(bool(analyzed))
+        self.ref_label.setVisible(bool(analyzed))  # never a caption without its dropdown
         self.car_status.setText(_t(lang, 'car_preparing') if self._car_preparing else '')
         playing = self._car_player is not None and self._car_player.playing
         now = self._car_player.current if playing else None

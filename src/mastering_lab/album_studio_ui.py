@@ -1199,9 +1199,7 @@ class AlbumStudioPage(QWidget):
         for widget in (self.external_reference_label, self.external_ref_select,
                        self.external_ref_clear):
             widget.setVisible(False)
-        self.reference_hint = QLabel(
-            'Ce fichier sert à guider le choix du prémix puis à comparer les masters finaux. '
-            'Il n’est pas ajouté aux pistes de l’album et ne sera jamais remasterisé.')
+        self.reference_hint = QLabel(self._reference_hint_text())
         self.reference_hint.setWordWrap(True)
         self.reference_hint.setStyleSheet('color:#aebbd1;font-size:11px;')
         layout.addWidget(self.reference_hint)
@@ -1358,7 +1356,18 @@ class AlbumStudioPage(QWidget):
         self._update_learning_hint()
         self._refresh()
 
+    def _reference_hint_text(self):
+        return self._album_text(
+            'Les références (les chansons que tu aimes) se gèrent maintenant dans l’onglet LEARNING : '
+            'coche celles dont l’album doit se rapprocher. Elles guident le prémix et la vérification '
+            '« bon partout », sans jamais être ajoutées à l’album.',
+            'References (the songs you love) now live in the LEARNING tab: tick the ones this album '
+            'should sound like. They guide the premix and the good-everywhere check, and are never '
+            'added to the album.')
+
     def _update_learning_hint(self):
+        if hasattr(self, 'reference_hint'):  # also runs on language changes
+            self.reference_hint.setText(self._reference_hint_text())
         step = getattr(self, '_learning_step', None)
         action = getattr(step, 'action', None)
         code = getattr(step, 'code', '')

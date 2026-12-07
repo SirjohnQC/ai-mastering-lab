@@ -577,3 +577,13 @@ def test_plain_play_disabled_without_master(tmp_path, monkeypatch):
     block = next(iter(page.blocks.values()))
     assert not block.play_button.isEnabled() and 'ALBUM' in block.play_button.toolTip()
     page.close()
+
+
+def test_reference_caption_hidden_with_its_dropdown(tmp_path):
+    page = make_page(tmp_path)  # empty library: no dropdown
+    assert page.ref_combo.isHidden() and page.ref_label.isHidden()
+    page.close()
+    write_library(tmp_path)
+    page = make_page(tmp_path)
+    assert not page.ref_combo.isHidden() and not page.ref_label.isHidden()
+    page.close()

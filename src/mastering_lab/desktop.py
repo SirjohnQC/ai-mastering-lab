@@ -176,8 +176,7 @@ class MainWindow(QMainWindow):
         from .learning_ui import LearningPage
         self.learning=LearningPage(self.root)
         self.workspace.insertTab(self.workspace.indexOf(self.auto_studio)+1, self.learning, 'LEARNING')
-        self.workspace.setTabToolTip(self.workspace.indexOf(self.learning),
-            'Songs you love and the good-everywhere check.')
+        self._learning_tooltip()
         self.auto_studio.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
         self.album.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
         self.learning.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
@@ -594,11 +593,21 @@ class MainWindow(QMainWindow):
         try:
             self.album.set_learning_status(payload.get('tracks', {}), payload.get('next_step'))
         except Exception as exc:  # a badge must never take the window down
-            self.statusBar().showMessage(f'LEARNING status not shown: {exc}', 6000)
+            self.statusBar().showMessage(self._learning_text('status_error').format(error=exc), 6000)
+
+    @staticmethod
+    def _learning_text(key):
+        from .learning_ui_text import DESKTOP
+        from .ui_language import get_language
+        return DESKTOP[key][1 if get_language() == 'en' else 0]
+
+    def _learning_tooltip(self):
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.learning), self._learning_text('tab_tip'))
 
     def _language_changed(self, lang):
         self.learning.set_language(lang)
         self.album._update_learning_hint()
+        self._learning_tooltip()
 
     def _library_reference_items(self):
         try:

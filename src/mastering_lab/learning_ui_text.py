@@ -112,4 +112,10 @@ ACTIONS = {
     'play_rate': ('▶ Écouter et noter ↓', '▶ Play and rate ↓'),
     'hear_car': ('▶ Voir le résultat auto ↓', '▶ Show the car result ↓'),
 }
+# Strings the main window shows about the LEARNING tab.
+DESKTOP = {
+    'tab_tip': ('Les chansons que tu aimes et la vérification « bon partout ».',
+                'Songs you love and the good-everywhere check.'),
+    'status_error': ('Statut LEARNING non affiché : {error}', 'LEARNING status not shown: {error}'),
+}
 ALBUM_ACTIONS = {'go_album', 'reproduce', 'add_stems', 'no_vocal_stem'}
