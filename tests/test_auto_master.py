@@ -50,6 +50,35 @@ class AutoMasterTests(unittest.TestCase):
             self.assertTrue(Path(output['file']).with_suffix('.qc.json').is_file())
             self.assertEqual(original_bytes, p.read_bytes())
 
+    def test_peaky_quiet_mix_uses_limiter_instead_of_dynamic_loudnorm(self):
+        import numpy as np
+        import soundfile as sf
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'in.wav'
+            sr = 48000
+            t = np.arange(sr * 12, dtype=np.float64) / sr
+            body = .02 * np.sin(2 * np.pi * 110 * t) + .01 * np.sin(2 * np.pi * 2200 * t)
+            hits = np.zeros_like(t)
+            for start in range(0, len(t) - 2400, sr // 2):
+                hits[start:start + 2400] = .6 * np.exp(-np.arange(2400) / 300) * np.sin(
+                    2 * np.pi * 180 * np.arange(2400) / sr)
+            sample = body + hits
+            sf.write(p, np.column_stack([sample, sample * .97]), sr, subtype='PCM_24')
+            output = master_song(p, Path(td) / 'out')
+            self.assertEqual(output['ffmpeg_normalization_mode'], 'limiter')
+            self.assertEqual(output['status'], 'qc_pass', output['qc_issues'])
+            self.assertLessEqual(output['output_true_peak_dbtp'], -1.0)
+            self.assertLess(abs(output['output_lufs'] + 14), 0.5)
+            self.assertAlmostEqual(output['output']['duration_seconds'],
+                                   output['input']['duration_seconds'], delta=0.02)
+
+    def test_dynamic_masters_are_not_reused(self):
+        from src.mastering_lab.album_stem_pipeline import can_reuse_master
+        row = {'status': 'qc_pass', 'kind': 'stereo', 'path': __file__,
+               'result': {'status': 'qc_pass', 'file': __file__, 'album_source_signature': 'x',
+                          'ffmpeg_normalization_mode': 'dynamic'}}
+        self.assertFalse(can_reuse_master(row))
+
     def test_mono_rejected(self):
         import numpy as np
         import soundfile as sf
@@ -75,7 +104,7 @@ class AutoMasterTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
 
     def test_ui_has_master_stage(self):
-        content = (Path(__file__).parent.parent / 'src/mastering_lab/auto_studio_ui.py').read_text()
+        content = (Path(__file__).parent.parent / 'src/mastering_lab/auto_studio_ui.py').read_text(encoding="utf-8")
         for text in ['AutoMasterWorker', 'master_song', 'self.stack.addWidget(master)',
                      'def _cancel_master', "self._go(3)", 'def _continue_mastering']:
             self.assertIn(text, content)

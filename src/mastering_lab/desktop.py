@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout, 
     QSlider, QProgressBar, QGroupBox, QGridLayout, QFileDialog, QDoubleSpinBox,
     QDockWidget, QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QSpinBox, QLineEdit, QAbstractItemView, QDialog, QSplashScreen)
 from .version import APP_VERSION, window_title
+from .studio_brand import studio_icon, loading_card
 from .ollama_startup import ensure_ollama_running
 from .live_ab import LiveAB
 from .stem_plus_ui import StemPlusPage
@@ -75,6 +76,7 @@ class MainWindow(QMainWindow):
     def __init__(self,root:Path):
         super().__init__();self.root=root;self.report={};self.paths={};self.busy=False;self.last_position=0;self.ab=LiveAB();self.ab_signature=None
         self.setWindowTitle(window_title());self.resize(1140,760)
+        self.setWindowIcon(studio_icon())
         self.setStyleSheet(f'''QWidget {{background:{BG};color:{INK};font-size:13px;}}
             QGroupBox,QFrame#panel {{background:{PANEL};border:1px solid #323a4d;border-radius:10px;margin-top:12px;padding:10px;}}
             QGroupBox::title {{subcontrol-origin:margin;left:12px;padding:0 5px;color:{ACCENT};}}
@@ -85,7 +87,12 @@ class MainWindow(QMainWindow):
             QComboBox,QDoubleSpinBox {{background:#262f42;padding:7px;border:1px solid #46516c;border-radius:6px;}}
             QPlainTextEdit {{background:#121a26;border:1px solid #323a4d;border-radius:6px;}}
             QProgressBar {{background:#253044;border:0;border-radius:4px;}}
-            QProgressBar::chunk {{background:{ACCENT};border-radius:4px;}}''')
+            QProgressBar::chunk {{background:{ACCENT};border-radius:4px;}}
+            QTabWidget::pane {{border:0;border-top:1px solid #344158;}}
+            QTabBar::tab {{background:#171e2c;color:#a8b6cb;padding:12px 18px;border-bottom:2px solid transparent;}}
+            QTabBar::tab:selected {{color:#e9fff7;border-bottom:2px solid #73e2bf;}}
+            QTabBar::tab:hover {{background:#253146;}}
+            QPushButton:focus {{border:2px solid #aaa3ff;}}''')
         self.plugin_settings_path=self.root/'settings'/'vst_roles.json'
         ai_menu=self.menuBar().addMenu('Settings')
         ai_menu.addAction('Ollama & AI Models…').triggered.connect(self.open_ai_settings)
@@ -153,12 +160,39 @@ class MainWindow(QMainWindow):
         self.stem_plus.guided_frontend=True
         self.stem_plus.advanced_toggle.setChecked(True)
         self.stem_plus.sourceExported.connect(lambda _path: self.refresh_files())
-        self.workspace.insertTab(0, self.stem_plus, 'Advanced  |  STEM+ Console')
+        self.workspace.insertTab(0, self.stem_plus, 'ADVANCED  ·  STEM+ Console')
+        self.workspace.setTabText(self.workspace.indexOf(body), 'ADVANCED  ·  Reference EQ')
         self.auto_studio=AutoStudioPage(self.root, self.stem_plus)
         self.auto_studio.openAdvanced.connect(lambda: self.workspace.setCurrentWidget(self.stem_plus))
         self.auto_studio.openMastering.connect(self.accept_auto_studio_mix)
-        self.workspace.insertTab(0, self.auto_studio, 'AUTO STUDIO')
-        self.workspace.setCurrentWidget(self.auto_studio)
+        self.workspace.insertTab(0, self.auto_studio, 'SONG')
+        # Album is the main use, so it is the home tab (UI audit 2026-12-05).
+        from .album_studio_ui import AlbumStudioPage
+        self.album=AlbumStudioPage(self.root)
+        self.album.back_btn.setVisible(False)
+        self.auto_studio.attach_album_page(self.album)
+        self.auto_studio.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
+        self.workspace.insertTab(0, self.album, 'ALBUM')
+        from .learning_ui import LearningPage
+        self.learning=LearningPage(self.root)
+        self.workspace.insertTab(self.workspace.indexOf(self.auto_studio)+1, self.learning, 'LEARNING')
+        self._learning_tooltip()
+        self.auto_studio.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
+        self.album.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
+        self.learning.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
+        self.learning.statusChanged.connect(self._learning_status_changed)
+        self.album.batchFinished.connect(self.learning.refresh)
+        self.auto_studio.languageChanged.connect(self._language_changed)
+        self.learning.refresh()  # constructor refresh ran before the signals were connected
+        self.workspace.setCurrentWidget(self.album)
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.album),
+            'Start here: add your songs, Auto Produce the album, then check and export.')
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.auto_studio),
+            'One song: import, produce, compare and master.')
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.stem_plus),
+            'Advanced stem mixing: gain, pan, solo, mute and individual effects.')
+        self.workspace.setTabToolTip(self.workspace.indexOf(body),
+            'Advanced stereo reference EQ candidates. Final mastering is in Album or Song.')
         self.workspace.currentChanged.connect(self.workspace_changed)
         self.source.currentIndexChanged.connect(self.reload_source)
         
@@ -215,9 +249,14 @@ class MainWindow(QMainWindow):
 
     def workspace_changed(self,index):
         # Keep older inspector/repair docks with the stereo page only.
-        visible=(self.workspace.tabText(index).startswith('MASTERING'))
+        visible=self.workspace.widget(index) is self._mastering_page
         self.repair_dock.setVisible(visible)
         self.stem_dock.setVisible(visible)
+        if not visible:
+            self.statusBar().showMessage('FRANKENSTEM · ' + self.workspace.tabText(index))
+        learning=getattr(self,'learning',None)
+        if learning is not None and self.workspace.widget(index) is learning:
+            learning.refresh()  # album songs, library or settings may have changed meanwhile
 
     def create_repair_dock(self):
         """Human annotations; no untrained AI detection claims."""
@@ -550,11 +589,45 @@ class MainWindow(QMainWindow):
         from PySide6.QtGui import QDesktopServices
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
+    def _learning_status_changed(self, payload):
+        try:
+            self.album.set_learning_status(payload.get('tracks', {}), payload.get('next_step'))
+        except Exception as exc:  # a badge must never take the window down
+            self.statusBar().showMessage(self._learning_text('status_error').format(error=exc), 6000)
+
+    @staticmethod
+    def _learning_text(key):
+        from .learning_ui_text import DESKTOP
+        from .ui_language import get_language
+        return DESKTOP[key][1 if get_language() == 'en' else 0]
+
+    def _learning_tooltip(self):
+        self.workspace.setTabToolTip(self.workspace.indexOf(self.learning), self._learning_text('tab_tip'))
+
+    def _language_changed(self, lang):
+        self.learning.set_language(lang)
+        self.album._update_learning_hint()
+        self._learning_tooltip()
+
+    def _library_reference_items(self):
+        try:
+            from .learning_library import load_library
+            entries = load_library(self.root).get('entries', [])
+        except Exception:
+            return []
+        items = []
+        for e in entries:
+            if e.get('analysis') is None or not e.get('path'):
+                continue
+            items.append(('♫ '+str(e.get('title') or Path(e['path']).stem), str(e['path'])))
+        return items
+
     def refresh_files(self):
         old_source=self.source.currentData();old_ref=self.ref.currentData()
         self.source.clear();self.ref.clear()
         for p in list_audio(self.root/'sound'/'source'):self.source.addItem(p.name,str(p))
         for p in list_audio(self.root/'sound'/'ref'):self.ref.addItem(p.name,str(p))
+        for label,path in self._library_reference_items():self.ref.addItem(label,path)
         for combo,old in ((self.source,old_source),(self.ref,old_ref)):
             if old is not None:
                 for i in range(combo.count()):
@@ -716,6 +789,7 @@ class MainWindow(QMainWindow):
             self.last_position=self.ab.position_ms
 
     def closeEvent(self,event):
+        self.learning.shutdown()
         self.auto_studio.shutdown()
         self.stem_plus.shutdown()
         self.ab.close()
@@ -736,6 +810,7 @@ class MainWindow(QMainWindow):
 def main(root:Path|None=None)->int:
     root=root or Path(__file__).resolve().parents[2]
     app=QApplication(sys.argv)
+    app.setWindowIcon(studio_icon())
     root=Path(root)
     # First-run setup is optional; Cancel leaves existing operation available.
     try:
@@ -745,8 +820,7 @@ def main(root:Path|None=None)->int:
         QMessageBox.warning(None,'Plugin settings',f'Plugin setup could not load: {exc}')
     # Run the JUCE device preflight in the startup splash, not on opening
     # a song. This process has a hard timeout and never exports audio.
-    splash_art=QPixmap(570,190)
-    splash_art.fill(QColor('#171923'))
+    splash_art=loading_card()
     splash=QSplashScreen(splash_art)
     splash.show()
     splash.showMessage('FRANKENSTEM · Vérification du moteur audio JUCE…',

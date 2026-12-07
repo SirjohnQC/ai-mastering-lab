@@ -57,7 +57,7 @@ class PreviewTests(unittest.TestCase):
   self.assertEqual(set(audition_files(self.root,result)),{'original','gentle','firm'})
   self.assertFalse(result['automatic_compression_enabled'])
   self.assertTrue(save_choice(self.root,result,'gentle').is_file())
-  self.assertFalse(json.loads((self.root/'settings/pro_c3_song_preview_choices.jsonl').read_text().splitlines()[0])['use_for_hermes'])
+  self.assertFalse(json.loads((self.root/'settings/pro_c3_song_preview_choices.jsonl').read_text(encoding="utf-8").splitlines()[0])['use_for_hermes'])
   result['scenarios']['gentle']['output_path']=str(self.source)
   with self.assertRaises(ValueError):audition_files(self.root,result)
  def test_failure_does_not_export_or_authorize(self):

@@ -35,8 +35,8 @@ def test_reference_mp3_fallback(tmp_path,monkeypatch):
     assert result['sampled_seconds']>0
 
 def test_ui_contract():
-    text=(pathlib.Path(__file__).resolve().parents[1]/'src/mastering_lab/auto_studio_ui.py').read_text()
+    text=(pathlib.Path(__file__).resolve().parents[1]/'src/mastering_lab/auto_studio_ui.py').read_text(encoding="utf-8")
     for x in ('songTitleMaster','songTitleImport','def _sync_title_from_import','def _sync_title_from_master','self._master_song_title = self._song_title_for_export()','def _open_references'):
         assert x in text
-    refui=(pathlib.Path(__file__).resolve().parents[1]/'src/mastering_lab/reference_learning_ui.py').read_text()
+    refui=(pathlib.Path(__file__).resolve().parents[1]/'src/mastering_lab/reference_learning_ui.py').read_text(encoding="utf-8")
     assert '*.mp3' in refui

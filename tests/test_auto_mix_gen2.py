@@ -58,11 +58,16 @@ def test_render_pipeline_three_wavs(tmp_path):
         sf.write(output,data,48000,subtype='FLOAT')
         return type('Result',(),{'returncode':0, 'stdout':'', 'stderr':''})()
     result=render_generation(report,deterministic_proposal(),project_root=root,runner=runner)
-    saved=json.loads(Path(result['comparison']).read_text())
+    saved=json.loads(Path(result['comparison']).read_text(encoding="utf-8"))
     assert saved['generation']==2
     assert set(saved['variants'])=={'balanced','vocal-focus','punchy'}
     assert Path(saved['parent_comparison'])==report.resolve()
-    assert cfg.is_file() and prepared.read_text()=='{}'
+    assert cfg.is_file() and prepared.read_text(encoding="utf-8")=='{}'
+    third=render_generation(result['comparison'],deterministic_proposal(),project_root=root,runner=runner)
+    third_saved=json.loads(Path(third['comparison']).read_text(encoding="utf-8"))
+    assert third_saved['generation']==3
+    assert third_saved['parent_comparison']==result['comparison']
+    assert third['folder'] != result['folder']
 
 
 def test_old_session_explains_upgrade(tmp_path):

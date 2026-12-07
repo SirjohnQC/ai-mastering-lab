@@ -36,7 +36,7 @@ class TailTests(unittest.TestCase):
                 self.mock_run(d,48000,bad_length=True)
             files=list((Path(d)/'settings/pro_c3_testbench').glob('*/report.json'))
             self.assertEqual(len(files),1)
-            self.assertEqual(json.loads(files[0].read_text())['status'],'failed')
+            self.assertEqual(json.loads(files[0].read_text(encoding="utf-8"))['status'],'failed')
 
     def test_zero_tail_proceeds_as_before(self):
         with tempfile.TemporaryDirectory() as d:

@@ -54,7 +54,7 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(result['differences_from_original']),6)
         p,q=save_reports(self.root,result)
         self.assertTrue(p.exists() and q.exists())
-        self.assertEqual(json.loads(p.read_text())['kind'],'unified_compression_diagnostics')
+        self.assertEqual(json.loads(p.read_text(encoding="utf-8"))['kind'],'unified_compression_diagnostics')
     def test_reject_external_manifest_paths(self):
         external=self.root/'some-other-song.wav'
         external.write_bytes(b'fake')

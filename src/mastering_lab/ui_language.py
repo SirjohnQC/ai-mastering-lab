@@ -21,7 +21,7 @@ TRANSLATIONS = {
   'options_closed':'⚙ Options facultatives · Avancé (afficher)',
   'options_open':'⚙ Options facultatives · Avancé (masquer)',
   'natural':'Naturel','balanced':'Équilibré','punchy':'Énergique',
-  'listen_suggestion':'▶ Écouter la suggestion (sans approuver)',
+  'listen_suggestion':'▶ Écouter la suggestion',
   'master_choice':'Choix pour Mastering :',
   'equal_volume':'Égaliser le volume à l’écoute (RMS approximatif)',
   'continue':'→ Continuer vers Mastering — {mix}',
@@ -63,7 +63,7 @@ TRANSLATIONS = {
   'options_closed':'⚙ Optional tools · Advanced (show)',
   'options_open':'⚙ Optional tools · Advanced (hide)',
   'natural':'Natural','balanced':'Balanced','punchy':'Energetic',
-  'listen_suggestion':'▶ Audition recommendation (does not approve)',
+  'listen_suggestion':'▶ Listen to the suggestion',
   'master_choice':'Mastering selection:',
   'equal_volume':'Match listening volume (approximate RMS)',
   'continue':'→ Continue to Mastering — {mix}',
@@ -98,8 +98,12 @@ TRANSLATIONS = {
 # Additional guided workflow and diagnostics labels. A dictionary is used
 # rather than translating arbitrary log text or model output on the fly.
 TRANSLATIONS['fr'].update({
+    'guided_correction': 'Analyser et proposer un correctif EQ → écouter Avant / Après → donner mon avis',
+    'use_eq_master': 'Utiliser cet essai EQ pour le mastering (sans compression Pro-C 3)',
+    'gen2': 'Utiliser mes notes pour créer la prochaine passe',
+    'iteration_ready': 'Nouvelle passe prête. Écoute et note ces nouveaux prémix; les notes précédentes restent dans ta mémoire locale.',
  'import_headline':'Ta musique, ton prochain mix.',
- 'import_explanation':'Commence avec les stems d’une chanson. Les fichiers stéréo et albums complets suivront dans un prochain module.',
+ 'import_explanation':'Ajoute les pistes séparées d’une chanson, puis crée trois propositions de mixage. Pour plusieurs chansons ou un WAV stéréo, utilise l’onglet ALBUM.',
  'selected_stems':'STEMS SÉLECTIONNÉS', 'no_stems':'Aucun stem chargé',
  'loaded_stems':'✓ {count} stems chargés · {label}',
  'producing_headline':'On s’occupe du mixage. 🎸', 'producing_wait':'Préparation…',
@@ -142,8 +146,12 @@ TRANSLATIONS['fr'].update({
  'compare_tech_note':'Les diagnostics PCM ne mesurent pas directement le gain reduction Pro-C 3.',
 })
 TRANSLATIONS['en'].update({
+    'guided_correction': 'Analyze and propose an EQ fix → listen Before / After → give feedback',
+    'use_eq_master': 'Use this EQ version for mastering (without Pro-C 3 compression)',
+    'gen2': 'Use my ratings to create the next pass',
+    'iteration_ready': 'New pass ready. Listen and rate these new premixes; previous ratings remain in your local history.',
  'import_headline':'Your music, your next mix.',
- 'import_explanation':'Start with one song’s stems. Direct stereo mixes and complete albums will follow in a future module.',
+ 'import_explanation':'Add one song’s separate tracks, then create three mix options. For multiple songs or a stereo WAV, use the ALBUM tab.',
  'selected_stems':'SELECTED STEMS', 'no_stems':'No stems loaded',
  'loaded_stems':'✓ {count} stems loaded · {label}',
  'producing_headline':'Mixing your song. 🎸', 'producing_wait':'Preparing…',
@@ -184,6 +192,38 @@ TRANSLATIONS['en'].update({
  'compare_status_wait':'Pro-C 3 previews are prepared automatically when entering Compare.',
  'compare_diagnostics_notice':'Technical details are available under Diagnostics · Advanced.',
  'compare_tech_note':'PCM diagnostics do not directly measure Pro-C 3 gain reduction.',
+})
+
+
+TRANSLATIONS['fr'].update({
+    'workflow_import': 'POUR COMMENCER  /  Choisis des stems ou un dossier. Auto Produce devient disponible après le chargement.',
+    'workflow_ready': 'PRÊT À PRODUIRE  /  Vérifie les stems et le titre, puis lance Auto Produce. Les originaux restent intacts.',
+    'workflow_produce': 'PRODUCTION  /  Préparation des mixages. Suis l’avancement ci-dessous; Annuler permet d’interrompre le traitement.',
+    'workflow_compare': 'ÉCOUTE ET CHOISIS  /  Compare les mixages et la compression. Le cœur approuve une compression pour le mastering; sinon Original est utilisé.',
+    'workflow_master': 'MASTER ET VÉRIFICATION  /  Lance Auto Master, écoute le résultat et consulte le contrôle qualité avant de récupérer le WAV.',
+    'workflow_album': 'MODE ALBUM  /  Importe tes chansons, définis leur ordre et vérifie les masters. Importer te ramène au travail sur une chanson.',
+})
+TRANSLATIONS['en'].update({
+    'workflow_import': 'START HERE  /  Choose stems or a folder. Auto Produce becomes available after your tracks load.',
+    'workflow_ready': 'READY TO PRODUCE  /  Review your stems and song title, then run Auto Produce. Your originals stay untouched.',
+    'workflow_produce': 'PRODUCING  /  Preparing your mixes. Follow progress below; use Cancel to interrupt processing.',
+    'workflow_compare': 'LISTEN AND CHOOSE  /  Compare mixes and compression. The heart approves compression for mastering; otherwise Original is used.',
+    'workflow_master': 'MASTER AND CHECK  /  Run Auto Master, listen to the result and review quality checks before collecting your WAV.',
+    'workflow_album': 'ALBUM MODE  /  Import songs, set their order and check the masters. Import returns to your single-song session.',
+})
+
+
+TRANSLATIONS['fr'].update({
+    'hermes_pending': '✦ Hermes : recommandation de mix en attente.',
+    'hermes_mix': '✦ Hermes recommande le mix : {mix}{ref}.',
+    'hermes_ref': ' · référence prise en compte',
+    'waveform_loading': 'Chargement de la forme d’onde…',
+})
+TRANSLATIONS['en'].update({
+    'hermes_pending': '✦ Hermes: mix recommendation pending.',
+    'hermes_mix': '✦ Hermes recommends the {mix} mix{ref}.',
+    'hermes_ref': ' · reference considered',
+    'waveform_loading': 'Loading waveform…',
 })
 
 

@@ -34,7 +34,7 @@ def test_diagnostics_and_report(tmp_path):
     assert any(x['issue']=='possible_clipping' for x in info['suspicions'])
     report=inspect_folder(tmp_path,folder,Path('Song.wav'))
     saved=save_report(tmp_path,report,Path('Song.wav'))
-    assert saved.is_file() and 'stems' in saved.read_text()
+    assert saved.is_file() and 'stems' in saved.read_text(encoding="utf-8")
     assert all(x['status']=='needs_human_review' for x in info['suspicions'])
 
 

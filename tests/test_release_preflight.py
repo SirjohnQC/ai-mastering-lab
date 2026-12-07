@@ -83,7 +83,7 @@ class PreflightTests(unittest.TestCase):
             analyze_wav(self.path)
 
     def test_ui_hook_is_on_master_page(self):
-        src = (Path(__file__).resolve().parents[1] / 'src' / 'mastering_lab' / 'auto_studio_ui.py').read_text()
+        src = (Path(__file__).resolve().parents[1] / 'src' / 'mastering_lab' / 'auto_studio_ui.py').read_text(encoding="utf-8")
         self.assertIn('self.master_preflight.clicked.connect(self._run_release_preflight)', src)
         self.assertIn('self.master_preflight.show()', src)
         self.assertIn('ReleasePreflightWorker(output, self)', src)

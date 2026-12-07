@@ -63,7 +63,7 @@ class TestSyntheticAudition(unittest.TestCase):
 
     def test_save_preference_only_after_choice(self):
         result=store_preference(self.root,self.report,'gentle')
-        record=json.loads(result.read_text().strip())
+        record=json.loads(result.read_text(encoding="utf-8").strip())
         self.assertEqual(record['selected'],'gentle')
         self.assertFalse(record['use_for_hermes'])
         self.assertFalse(record['automatic_compression_enabled'])

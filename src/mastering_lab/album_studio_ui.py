@@ -1084,8 +1084,12 @@ class StemSaturationDialog(QDialog):
 class AlbumStudioPage(QWidget):
     """Single guided album workspace that never overwrites individual song sources."""
     backRequested = Signal()
+    openLearning = Signal()
+    batchFinished = Signal()
     def __init__(self, root, parent=None):
         super().__init__(parent)
+        self._learning_tracks = {}
+        self._learning_step = None
         self.root = Path(root)
         self.project_path = self.root / 'settings' / 'album_project.json'
         self.export_dir = self.root / 'sound' / 'output' / 'album_studio'
@@ -1103,7 +1107,15 @@ class AlbumStudioPage(QWidget):
         self._update_external_reference_display()
 
     def _build(self):
-        layout = QVBoxLayout(self)
+        page_layout = QVBoxLayout(self)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll)
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(30, 20, 30, 20)
         layout.setSpacing(12)
         top = QHBoxLayout()
@@ -1133,8 +1145,22 @@ class AlbumStudioPage(QWidget):
         self.summary = QLabel()
         self.summary.setStyleSheet('background:transparent;color:#b7c0d1')
         layout.addWidget(self.summary)
+        self.learning_hint = QWidget()
+        hint_row = QHBoxLayout(self.learning_hint)
+        hint_row.setContentsMargins(0, 0, 0, 0)
+        self.learning_hint_text = QLabel()
+        self.learning_hint_text.setStyleSheet('color:#c9c4ff;background:transparent;font-size:12px')
+        hint_row.addWidget(self.learning_hint_text, 1)
+        self.learning_hint_link = QPushButton(self._album_text('Aller à LEARNING', 'Go to LEARNING'))
+        self.learning_hint_link.setFlat(True)
+        self.learning_hint_link.setCursor(Qt.PointingHandCursor)
+        self.learning_hint_link.setStyleSheet('color:#aaa3ff;text-decoration:underline;border:none')
+        self.learning_hint_link.clicked.connect(self.openLearning.emit)
+        hint_row.addWidget(self.learning_hint_link)
+        self.learning_hint.setVisible(False)
+        layout.addWidget(self.learning_hint)
         self.album_tools_toggle = QPushButton(self._album_text(
-            'Référence et outils d’album', 'Reference and album tools'))
+            'Outils d’album', 'Album tools'))
         self.album_tools_toggle.setCheckable(True)
         layout.addWidget(self.album_tools_toggle)
         album_tools = QScrollArea(self)
@@ -1168,9 +1194,12 @@ class AlbumStudioPage(QWidget):
         self.external_ref_clear.clicked.connect(self._clear_external_reference)
         external_row.addWidget(self.external_ref_clear)
         layout.addLayout(external_row)
-        self.reference_hint = QLabel(
-            'Ce fichier sert à guider le choix du prémix puis à comparer les masters finaux. '
-            'Il n’est pas ajouté aux pistes de l’album et ne sera jamais remasterisé.')
+        # The independent reference picker is retired: references now live in
+        # the LEARNING tab. The widgets stay (hidden) so old code paths hold.
+        for widget in (self.external_reference_label, self.external_ref_select,
+                       self.external_ref_clear):
+            widget.setVisible(False)
+        self.reference_hint = QLabel(self._reference_hint_text())
         self.reference_hint.setWordWrap(True)
         self.reference_hint.setStyleSheet('color:#aebbd1;font-size:11px;')
         layout.addWidget(self.reference_hint)
@@ -1255,10 +1284,22 @@ class AlbumStudioPage(QWidget):
         self.release_check_btn = QPushButton(self._album_text('Vérifier les masters', 'Release Check'))
         self.release_check_btn.clicked.connect(self._check_release)
         bottom.insertWidget(1, self.release_check_btn)
-        self.export_masters_btn = QPushButton(self._album_text('Exporter l’album', 'Export Album'))
+        self.export_masters_btn = QPushButton(self._album_text('✓ Vérifier et exporter', '✓ Check && export'))
+        self.export_masters_btn.setToolTip(self._album_text(
+            'Exporte les masters, puis vérifie les WAV exportés et propose une écoute guidée.',
+            'Export the masters, then check the exported WAVs and suggest what to listen for.'))
         self.export_masters_btn.clicked.connect(self._export_album)
+        self.export_review_btn = QPushButton(self._album_text('Revue IA de l’export', 'AI Export Review'))
+        self.export_review_btn.clicked.connect(self._review_export)
+        self._last_export_folder = None
         bottom.insertWidget(2, self.export_masters_btn)
         layout.addLayout(bottom)
+        layout.addWidget(self.export_review_btn)
+        # Release Check and Export Review are folded into Check & export
+        # (UI audit 2026-12-05); the handlers stay for tests and recovery.
+        self.release_check_btn.setVisible(False)
+        self.export_review_btn.setVisible(False)
+        self._review_after_export = None
         advanced_toggle = QPushButton(self._album_text('Réglages de production', 'Production settings'))
         advanced_toggle.setCheckable(True)
         layout.addWidget(advanced_toggle)
@@ -1283,6 +1324,65 @@ class AlbumStudioPage(QWidget):
         self.production_flow = QLabel()
         layout.addWidget(self.production_flow)
         self._update_production_flow()
+
+    LEARNING_BADGES = {
+        'pass': ('✅ Bon partout', '✅ Good everywhere'),
+        'not_yet': ('⚠ Pas encore', '⚠ Not yet'),
+        'not_rated': ('• Pas noté', '• Not rated'),
+        'unchecked': ('• Pas vérifié', '• Not checked'),
+        'unproduced': ('• Pas vérifié', '• Not checked'),
+        'reproduce': ('• À produire à nouveau', '• Produce again'),
+        'no_stems': ('• Pas de stems', '• No stems'),
+        'no_vocal_stem': ('• Pas de piste voix', '• No vocal stem'),
+        'no_verdict': ('• Pas de verdict', '• No verdict'),
+        'incomplete': ('• Pas de verdict', '• No verdict'),
+    }
+    # LEARNING steps whose fix is on the ALBUM tab: hinted here even though their button says "Go to ALBUM".
+    LEARNING_ALBUM_FIXES = ('fix_mix', 'no_vocal_stem', 'needs_review')
+
+    def _learning_badge_text(self, path):
+        status = getattr(self, '_learning_tracks', {}).get(path)
+        pair = self.LEARNING_BADGES.get(status)
+        return self._album_text(*pair) if pair else ''
+
+    def set_learning_status(self, status, next_step):
+        """Show LEARNING verdict badges on song cards and a one-line next-step hint."""
+        try:
+            tracks = dict(status or {})
+        except (TypeError, ValueError):
+            tracks = {}
+        self._learning_tracks = {k: v for k, v in tracks.items() if isinstance(k, str)}
+        self._learning_step = next_step
+        self._update_learning_hint()
+        self._refresh()
+
+    def _reference_hint_text(self):
+        return self._album_text(
+            'Les références (les chansons que tu aimes) se gèrent maintenant dans l’onglet LEARNING : '
+            'coche celles dont l’album doit se rapprocher. Elles guident le prémix et la vérification '
+            '« bon partout », sans jamais être ajoutées à l’album.',
+            'References (the songs you love) now live in the LEARNING tab: tick the ones this album '
+            'should sound like. They guide the premix and the good-everywhere check, and are never '
+            'added to the album.')
+
+    def _update_learning_hint(self):
+        if hasattr(self, 'reference_hint'):  # also runs on language changes
+            self.reference_hint.setText(self._reference_hint_text())
+        step = getattr(self, '_learning_step', None)
+        action = getattr(step, 'action', None)
+        code = getattr(step, 'code', '')
+        show = step is not None and (action != 'go_album' or code in self.LEARNING_ALBUM_FIXES) and (
+            action is not None or code not in ('all_pass', 'done'))
+        if show:
+            text = self._album_text(getattr(step, 'fr', ''), getattr(step, 'en', ''))
+            show = bool(text)
+        if not hasattr(self, 'learning_hint'):
+            return
+        self.learning_hint_link.setText(self._album_text('Aller à LEARNING', 'Go to LEARNING'))
+        if show:
+            self.learning_hint_text.setText(
+                self._album_text('LEARNING : ', 'LEARNING: ') + text)
+        self.learning_hint.setVisible(show)
 
     @staticmethod
     def _album_text(french, english):
@@ -1398,11 +1498,9 @@ class AlbumStudioPage(QWidget):
             else 'Afficher tous les détails de l’analyse')
 
     def _reference_mode(self):
-        mode=self.project.get('album_reference_mode')
-        if mode in ('external','album'):
-            return mode
-        # Migrated projects: a standalone reference used to take priority.
-        return 'external' if self.project.get('external_reference_wav') else 'album'
+        # The standalone external reference is retired (LEARNING tab owns the
+        # library); any stored 'external' mode is ignored.
+        return 'album'
 
     def _reference_message(self):
         mode=self._reference_mode()
@@ -1514,14 +1612,8 @@ class AlbumStudioPage(QWidget):
         self._refresh()
 
     def _external_reference(self):
-        raw = self.project.get('external_reference_wav')
-        if not raw:
-            return None
-        try:
-            from .album_external_reference import validate_external_reference
-            return validate_external_reference(raw)
-        except (OSError,ValueError):
-            return None
+        # project['external_reference_wav'] is kept in the file but ignored.
+        return None
 
     def _update_external_reference_display(self):
         ref=self._external_reference()
@@ -1536,7 +1628,7 @@ class AlbumStudioPage(QWidget):
             self.external_ref_clear.setEnabled(
                 bool(self.project.get('external_reference_wav')) and not self._busy())
         self.external_ref_select.setEnabled(not self._busy())
-        text = self._album_text('Référence et outils d’album', 'Reference and album tools')
+        text = self._album_text('Outils d’album', 'Album tools')
         if ref and self._reference_mode() == 'external':
             text += ' · ' + ref.name
         self.album_tools_toggle.setText(text)
@@ -1649,7 +1741,7 @@ class AlbumStudioPage(QWidget):
         self._save_title()
         worker = AlbumIntelligenceWorker(
             self.project, choice[0] if choice and external is None else None, self,
-            external_reference_wav=str(external) if external else None)
+            external_reference_wav=None)
         self._intelligence_worker = worker
         worker.completed.connect(self._album_analyzed)
         worker.failed.connect(self._album_analysis_failed)
@@ -1854,6 +1946,11 @@ class AlbumStudioPage(QWidget):
             badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             badge.setStyleSheet(f'color:{color};font-size:11px;font-weight:650;')
             heading.addWidget(badge)
+            learn_badge = QLabel(self._learning_badge_text(path))
+            learn_badge.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            learn_badge.setStyleSheet('color:#c9c4ff;font-size:11px;font-weight:650;')
+            learn_badge.setVisible(bool(learn_badge.text()))
+            heading.addWidget(learn_badge)
             info.addLayout(heading)
 
             result = track.get('result') or {}
@@ -1945,6 +2042,7 @@ class AlbumStudioPage(QWidget):
             f'{len(tracks)} songs · {nstereo} stereo WAVs · {nstems} stem projects'))
         self.release_check_btn.setEnabled(bool(tracks) and not self._busy())
         self.export_masters_btn.setEnabled(bool(tracks) and not self._busy())
+        self.export_review_btn.setEnabled(not self._busy())
         self.auto_cleanup.setEnabled(not self._busy())
         self.album_eq.setEnabled(not self._busy())
         self.run_btn.setEnabled(bool(tracks) and not self._busy())
@@ -1994,7 +2092,7 @@ class AlbumStudioPage(QWidget):
         self._worker = AlbumBatchWorker(
             rows, self.export_dir, self,
             reference_path=library_path(self.root),
-            external_reference_wav=str(external) if external else None,
+            external_reference_wav=None,
             eq_root=self.root, eq_plugin=eq_plugin, auto_cleanup=self.auto_cleanup.isChecked())
         self._worker.item.connect(self._item_result)
         self._worker.stage.connect(self._progress)
@@ -2033,6 +2131,7 @@ class AlbumStudioPage(QWidget):
         (self.export_dir / 'album_report.json').write_text(
             json.dumps(album_summary(self.project), ensure_ascii=False, indent=2), encoding='utf-8')
         self._refresh()
+        self.batchFinished.emit()
 
     def _cancel(self):
         if self._output_worker is not None:
@@ -2105,6 +2204,38 @@ class AlbumStudioPage(QWidget):
                                self._album_text('Contrôle sortie', 'Release check'),
                                self._release_check_completed)
 
+    def _review_export(self):
+        if self._busy():
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self, self._album_text('Choisir le dossier des WAV exportés', 'Choose the exported WAV folder'),
+            str(self._last_export_folder or self.root))
+        if not folder:
+            return
+        self._start_export_review(folder)
+
+    def _start_export_review(self, folder):
+        from functools import partial
+        from .album_export_review import review_export
+
+        self._start_output_job(partial(review_export, folder, self.root, get_language()),
+                               self.export_review_btn.text(), self._show_export_review)
+
+    def _show_export_review(self, report, error):
+        if report is None:
+            self.progress_text.setText(error or '')
+            if not self._output_worker.stop.is_set():
+                QMessageBox.warning(self, self.export_review_btn.text(), error)
+            return
+        from .album_export_review_ui import ExportReviewDialog
+
+        self.progress.setValue(100)
+        self.progress_text.setText(self.export_review_btn.text() + ' · album_release_check.json')
+        dialog = ExportReviewDialog(report, get_language(), self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setModal(True)
+        dialog.show()
+
     def _export_album(self):
         if self._busy() or not self.project['tracks']:
             return
@@ -2149,7 +2280,9 @@ class AlbumStudioPage(QWidget):
 
         self.progress.setValue(100)
         self.progress_text.setText(self._album_text('Album exporté · ', 'Album exported · ') + folder.name)
+        self._last_export_folder = folder
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+        self._review_after_export = folder
 
     def _release_check_completed(self, report, error):
         if report is None:
@@ -2178,6 +2311,9 @@ class AlbumStudioPage(QWidget):
         self._output_worker = None
         self.cancel_btn.hide()
         self._refresh()
+        folder, self._review_after_export = getattr(self, '_review_after_export', None), None
+        if folder is not None and not self._busy():
+            self._start_export_review(folder)
 
     def _open_output(self):
         from PySide6.QtCore import QUrl

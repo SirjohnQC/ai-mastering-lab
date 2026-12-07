@@ -38,7 +38,7 @@ class RenderShapeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'longueur non expliquée'):
                 self.run_bench(d,extra=128)
             report=next((Path(d)/'settings/pro_c3_testbench').glob('*/report.json'))
-            self.assertEqual(json.loads(report.read_text())['wav_shape']['observed']['frames'],RATE*4+128)
+            self.assertEqual(json.loads(report.read_text(encoding="utf-8"))['wav_shape']['observed']['frames'],RATE*4+128)
     def test_truncation_rejected(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaisesRegex(ValueError,'tronqué'):

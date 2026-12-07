@@ -23,7 +23,10 @@ def test_old_stem_mixer_emits_file_and_pipeline_signals():
 
 def test_dashboard_is_first_tab_and_mastering_is_reachable():
     text = (SOURCE / 'desktop.py').read_text(encoding='utf-8')
-    assert "self.workspace.insertTab(0, self.auto_studio, 'AUTO STUDIO')" in text
+    assert "self.workspace.insertTab(0, self.auto_studio, 'SONG')" in text
+    # Album is the home tab, inserted last at index 0 and selected.
+    assert "self.workspace.insertTab(0, self.album, 'ALBUM')" in text
+    assert 'self.workspace.setCurrentWidget(self.album)' in text
     assert 'self.auto_studio.openMastering.connect(self.accept_auto_studio_mix)' in text
     assert 'self.workspace.setCurrentIndex(self.workspace.indexOf(self._mastering_page))' in text
 
@@ -39,7 +42,9 @@ def test_results_provide_selection_playback_and_actual_handoff():
 def test_no_fake_album_or_streaming_master():
     text = (SOURCE / 'auto_studio_ui.py').read_text(encoding='utf-8')
     assert 'pas encore des masters certifiés' in text
-    assert 'albums complets suivront' in text
+    translations = (SOURCE / 'ui_language.py').read_text(encoding='utf-8')
+    assert 'For multiple songs or a stereo WAV, use the ALBUM tab.' in translations
+    assert 'albums complets suivront' not in translations
 
 
 def test_real_comparison_report_validation(tmp_path):

@@ -82,7 +82,7 @@ class StandaloneAlbumReferenceTests(unittest.TestCase):
         from mastering_lab.album_stem_pipeline import PIPELINE_ID
         result={'status':'qc_pass','file':str(master_path),
                 'album_source_signature':source_signature(stem_dir,'stems'),
-                'album_pipeline':PIPELINE_ID,
+                'album_pipeline':PIPELINE_ID,'album_vocal_status':'unavailable',
                 'album_external_reference_path':str(self.reference),
                 'album_external_reference_signature':source_signature(self.reference,'stereo'),
                 'album_candidates':{name:str(master_path)
@@ -100,7 +100,8 @@ class StandaloneAlbumReferenceTests(unittest.TestCase):
         ui=(ROOT/'album_studio_ui.py').read_text(encoding='utf-8')
         self.assertIn('self.external_ref_select.clicked.connect(self._choose_external_reference)',ui)
         self.assertIn("self.project['external_reference_wav']=str(path)",ui)
-        self.assertIn('external_reference_wav=str(external) if external else None',ui)
+        self.assertIn('external_reference_wav=None',ui)
+        self.assertNotIn('external_reference_wav=str(external)',ui)
         self.assertIn('external_reference_wav=self.external_reference_wav',ui)
         self.assertIn('self._external_reference()',ui)
 

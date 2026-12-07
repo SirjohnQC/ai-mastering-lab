@@ -93,7 +93,8 @@ class SelectiveStemSaturationTests(unittest.TestCase):
             mixes[name]=str(p)
         result={'status':'qc_pass','file':str(master),
                 'album_source_signature':source_signature(self.folder,'stems'),
-                'album_pipeline':PIPELINE_ID,'album_candidates':mixes}
+                'album_pipeline':PIPELINE_ID,'album_vocal_status':'unavailable',
+                'album_candidates':mixes}
         row={'status':'qc_pass','kind':'stems','path':str(self.folder),
              'result':result,'stem_saturation':{}}
         self.assertTrue(can_reuse_master(row))

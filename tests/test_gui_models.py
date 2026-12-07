@@ -36,5 +36,5 @@ def test_preference_saved(tmp_path):
     src=tmp_path/'a.wav';ref=tmp_path/'b.mp3'
     store_preference(path,src,ref,'warm')
     store_preference(path,src,ref,'balanced')
-    values=json.loads(path.read_text())
+    values=json.loads(path.read_text(encoding="utf-8"))
     assert [v['selected'] for v in values]==['warm','balanced']

@@ -52,8 +52,8 @@ class AlbumStemTests(unittest.TestCase):
     def test_missing_folder(self):
         with self.assertRaises(ValueError): master_stem_folder(self.root/'missing',self.root/'out')
     def test_navigation_wiring_source(self):
-        ui=(ROOT/'src/mastering_lab/auto_studio_ui.py').read_text()
-        album=(ROOT/'src/mastering_lab/album_studio_ui.py').read_text()
+        ui=(ROOT/'src/mastering_lab/auto_studio_ui.py').read_text(encoding="utf-8")
+        album=(ROOT/'src/mastering_lab/album_studio_ui.py').read_text(encoding="utf-8")
         self.assertIn('backRequested.connect(self._return_from_album)',ui)
         self.assertIn('self.backRequested.emit()',album)
         self.assertIn("self.back_btn.setEnabled(not self._busy())",album)

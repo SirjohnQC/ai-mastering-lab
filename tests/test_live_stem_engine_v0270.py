@@ -64,7 +64,7 @@ class LiveStemMilestoneTests(unittest.TestCase):
         self.assertIn('dialog.exec()!=QDialog.Accepted',src)
 
     def test_version_and_python_module_parse(self):
-        version=(ROOT/'src'/'mastering_lab'/'version.py').read_text()
+        version=(ROOT/'src'/'mastering_lab'/'version.py').read_text(encoding="utf-8")
         self.assertIn('0.27.0',version)
         ast.parse(version)
 
