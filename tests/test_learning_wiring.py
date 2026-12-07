@@ -130,3 +130,38 @@ def test_reference_eq_lists_library_entries(app, tmp_path):
 def test_version_is_0_30_0():
     from mastering_lab.version import APP_VERSION
     assert APP_VERSION == '0.30.0'
+
+
+def _write_album(root, titles):
+    tracks = [{'path': str(root / t), 'title': t, 'kind': 'stems', 'status': 'waiting'} for t in titles]
+    (root / 'settings' / 'album_project.json').write_text(
+        json.dumps({'schema': 1, 'album': 'A', 'tracks': tracks}), encoding='utf-8')
+
+
+def test_opening_learning_tab_reloads_album_songs(window, tmp_path):
+    window.workspace.setCurrentWidget(window.album)
+    _write_album(tmp_path, ['One', 'Two'])
+    assert window.learning.blocks == {}
+    window.workspace.setCurrentWidget(window.learning)
+    assert len(window.learning.blocks) == 2
+    first = window.learning.blocks[str(tmp_path / 'One')]
+    window.workspace.setCurrentWidget(window.album)
+    window.workspace.setCurrentWidget(window.learning)  # same songs: cards kept, nothing rebuilt
+    assert window.learning.blocks[str(tmp_path / 'One')] is first
+    window.workspace.setCurrentWidget(window.album)
+    _write_album(tmp_path, ['One'])
+    window.workspace.setCurrentWidget(window.learning)
+    assert list(window.learning.blocks) == [str(tmp_path / 'One')]
+
+
+def test_reopening_learning_tab_picks_up_a_fixed_library(window, tmp_path):
+    lib = tmp_path / 'settings' / 'reference_library.json'
+    lib.write_text('{broken', encoding='utf-8')
+    window.workspace.setCurrentWidget(window.learning)
+    assert window.learning.next_step.code == 'library_broken'
+    assert not window.learning.add_button.isEnabled()
+    window.workspace.setCurrentWidget(window.album)
+    lib.write_text(json.dumps({'schema': 2, 'entries': [], 'album_targets': []}), encoding='utf-8')
+    window.workspace.setCurrentWidget(window.learning)
+    assert window.learning.next_step.code == 'add_songs'
+    assert window.learning.add_button.isEnabled()

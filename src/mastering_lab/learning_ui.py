@@ -390,7 +390,11 @@ class LearningPage(QWidget):
 
     # ---- data ---------------------------------------------------------
     def refresh(self):
-        """Reload the album project, library, state and settings; recompute hashes; redraw."""
+        """Reload the album project, library, state and settings; recompute hashes; redraw.
+
+        Cheap and idempotent (master hashes are cached by file signature, song cards are
+        rebuilt only when the album's song list changes), so it runs on every tab visit.
+        """
         self._errors = []
         try:
             self.project = load_project(self.root / 'settings' / 'album_project.json')
@@ -413,7 +417,6 @@ class LearningPage(QWidget):
             self.settings = copy.deepcopy(DEFAULT_SETTINGS)
             self._errors.append(('settings_broken', str(exc)))
         self._compute_hashes()
-        self._block_order = None
         self._update()
         self._start_analysis()
 
@@ -568,6 +571,7 @@ class LearningPage(QWidget):
         pass_stars = self.settings['margins']['rating_pass']
         for track in tracks:
             h = self.hashes.get(track['path'], '')
+            self.blocks[track['path']].track = track  # the reloaded project's copy
             self.blocks[track['path']].update_view(
                 self.lang, h, self._current_check(track['path']),
                 ratings_for(self.state, track['path'], h), pass_stars)

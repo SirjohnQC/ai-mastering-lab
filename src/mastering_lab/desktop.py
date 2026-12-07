@@ -255,6 +255,9 @@ class MainWindow(QMainWindow):
         self.stem_dock.setVisible(visible)
         if not visible:
             self.statusBar().showMessage('FRANKENSTEM · ' + self.workspace.tabText(index))
+        learning=getattr(self,'learning',None)
+        if learning is not None and self.workspace.widget(index) is learning:
+            learning.refresh()  # album songs, library or settings may have changed meanwhile
 
     def create_repair_dock(self):
         """Human annotations; no untrained AI detection claims."""
