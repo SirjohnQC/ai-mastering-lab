@@ -79,3 +79,20 @@ def test_invalid_settings_file_raises(tmp_path):
     p.write_text('{nope', encoding='utf-8')
     with pytest.raises(ValueError):
         ls.load_settings(tmp_path)
+
+
+def test_hand_edited_wrong_types_are_coerced_or_defaulted(tmp_path):
+    path = ls.settings_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'margins': {'rating_pass': '4', 'vocal_db': '2.5', 'harsh_db': 'loud',
+                                            'bass_db': True},
+                                'car': {'stereo_blend': None}, 'phone': 7}), encoding='utf-8')
+    s, problems = ls.load_settings_checked(tmp_path)
+    assert s['margins']['rating_pass'] == 4 and isinstance(s['margins']['rating_pass'], int)
+    assert s['margins']['vocal_db'] == 2.5
+    assert s['margins']['harsh_db'] == ls.DEFAULT_SETTINGS['margins']['harsh_db']
+    assert s['margins']['bass_db'] == ls.DEFAULT_SETTINGS['margins']['bass_db']
+    assert s['car']['stereo_blend'] == ls.DEFAULT_SETTINGS['car']['stereo_blend']
+    assert s['phone'] == ls.DEFAULT_SETTINGS['phone']
+    assert set(problems) == {'margins.harsh_db', 'margins.bass_db', 'car.stereo_blend', 'phone'}
+    assert ls.load_settings(tmp_path) == s

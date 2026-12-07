@@ -16,7 +16,7 @@ from .learning_check import REASON_TEXT, apply_ratings, check_song
 from .learning_library import (_key, add_paths, analyze_entry, load_library, needs_analysis,
                                remove_path, save_library, set_target)
 from .learning_player import CarPlayer, prepare_car_pair
-from .learning_simulate import DEFAULT_SETTINGS, load_settings
+from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
 from .learning_state import (NextStep, check_for, load_state, next_step, ratings_for, save_state,
                              set_rating, store_check)
 from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
@@ -405,7 +405,9 @@ class LearningPage(QWidget):
             self._errors.append(('library_broken', str(exc)))
         self.state = load_state(self.root)
         try:
-            self.settings = load_settings(self.root)
+            self.settings, fixed = load_settings_checked(self.root)
+            if fixed:
+                self._errors.append(('settings_fixed', ', '.join(fixed)))
         except (OSError, ValueError) as exc:
             self.settings = copy.deepcopy(DEFAULT_SETTINGS)
             self._errors.append(('settings_broken', str(exc)))

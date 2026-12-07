@@ -83,6 +83,10 @@ TEXT = {
                      'The album project can’t be read ({error}). Open the ALBUM tab to check it.'),
     'settings_broken': ('Réglages de vérification illisibles ({error}) : valeurs par défaut utilisées.',
                         'Check settings can’t be read ({error}): defaults are used.'),
+    'settings_fixed': ('Réglages de vérification : valeur invalide pour {error} dans settings/learning_settings.json. '
+                       'La valeur par défaut est utilisée ; corrige le fichier pour garder ton réglage.',
+                       'Check settings: invalid value for {error} in settings/learning_settings.json. '
+                       'The default is used; fix the file to keep your own value.'),
     'save_failed': ('Impossible d’enregistrer ({error}). Vérifie le dossier settings.',
                     'Could not save ({error}). Check the settings folder.'),
     'checking_step': ('Vérification en cours ({n} sur {total})… attends la fin, puis écoute et note.',

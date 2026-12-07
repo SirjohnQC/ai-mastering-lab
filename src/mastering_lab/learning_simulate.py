@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -42,18 +43,58 @@ def _write(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2), encoding='utf-8')
 
 
-def load_settings(root) -> dict:
+def _number(value, default):
+    """value as the default's numeric type, or None when it is not a finite number."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    if isinstance(default, int) and number.is_integer():
+        return int(number)
+    return number
+
+
+def coerce_settings(settings: dict) -> tuple[dict, list[str]]:
+    """Numeric fields as numbers; an unusable value falls back to its default and is named."""
+    out, problems = copy.deepcopy(settings), []
+    for section, defaults in DEFAULT_SETTINGS.items():
+        if not isinstance(defaults, dict):
+            continue
+        if not isinstance(out.get(section), dict):
+            out[section] = copy.deepcopy(defaults)
+            problems.append(section)
+            continue
+        for key, default in defaults.items():
+            number = _number(out[section].get(key), default)
+            if number is None:
+                out[section][key] = default
+                problems.append(f'{section}.{key}')
+            else:
+                out[section][key] = number
+    return out, problems
+
+
+def load_settings_checked(root) -> tuple[dict, list[str]]:
+    """(settings, names of hand-edited values that were unusable and replaced by defaults)."""
     path = settings_path(root)
     if not path.exists():
         _write(path, DEFAULT_SETTINGS)
-        return copy.deepcopy(DEFAULT_SETTINGS)
+        return copy.deepcopy(DEFAULT_SETTINGS), []
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError) as exc:
         raise ValueError(f'invalid learning settings file {path}: {exc}') from exc
     if not isinstance(data, dict):
         raise ValueError(f'invalid learning settings file {path}: expected an object')
-    return _merge(DEFAULT_SETTINGS, data)
+    return coerce_settings(_merge(DEFAULT_SETTINGS, data))
+
+
+def load_settings(root) -> dict:
+    return load_settings_checked(root)[0]
 
 
 def _biquad_sos(b, a) -> np.ndarray:

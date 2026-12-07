@@ -447,3 +447,20 @@ def test_undecodable_master_leads_to_reproduce_not_endless_check(tmp_path):
     assert load_state(tmp_path)['checks'][track['path']]['master_hash'] == h
     assert (page.next_step.code, page.next_step.action) == ('reproduce', 'reproduce')
     page.close()
+
+
+def test_wrong_type_settings_do_not_crash_and_are_explained(tmp_path):
+    write_library(tmp_path, targets=[str(tmp_path / 'missing_ref.mp3')])
+    track, h = write_album(tmp_path)
+    (tmp_path / 'settings' / 'learning_settings.json').write_text(
+        json.dumps({'margins': {'rating_pass': '4', 'harsh_db': 'loud'}}), encoding='utf-8')
+    state = load_state(tmp_path)
+    state['ratings'][track['path']] = {'master_hash': h, 'headphones': 3, 'earbuds': 5}
+    save_state(tmp_path, state)
+    page = make_page(tmp_path)  # str rating_pass used to raise TypeError while rendering
+    assert page.settings['margins']['rating_pass'] == 4
+    assert 'margins.harsh_db' in page.error_label.text() and 'default is used' in page.error_label.text()
+    assert 'under 4 stars' in page.blocks[track['path']].rate_states['headphones'].text()
+    page.set_language('fr')
+    assert 'valeur par défaut' in page.error_label.text()
+    page.close()
