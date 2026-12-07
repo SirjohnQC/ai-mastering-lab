@@ -27,13 +27,23 @@ def render_spectrogram(wav_path: str | Path, out_path: str | Path, *, width=640,
     return out_path
 
 
+def _freq_range(sample_rate: int) -> tuple[float, float]:
+    return 40, min(18000, sample_rate / 2 * 0.95)
+
+
+def _freq_y(hz: float, sample_rate: int, height: int) -> int:
+    """Canvas y of a frequency on the log axis drawn by spectrogram_image."""
+    lo, hi = _freq_range(sample_rate)
+    return 10 + round(height * math.log(hi / hz) / math.log(hi / lo))
+
+
 def spectrogram_image(wav_path: str | Path, *, width=640, height=256) -> Image.Image:
     fft_size = 8192
     with sf.SoundFile(str(wav_path)) as f:
         if f.frames < fft_size or f.samplerate < 32000 or f.channels < 1:
             raise ValueError('WAV trop court ou fréquence non prise en charge pour spectrogramme.')
         freq = np.fft.rfftfreq(fft_size, d=1 / f.samplerate)
-        lo, hi = 40, min(18000, f.samplerate / 2 * 0.95)
+        lo, hi = _freq_range(f.samplerate)
         y_freqs = np.geomspace(hi, lo, height)
         indices = np.clip(np.searchsorted(freq, y_freqs), 0, len(freq)-1)
         spots = np.linspace(0, f.frames - fft_size, width, dtype=np.int64)
@@ -58,10 +68,34 @@ def spectrogram_image(wav_path: str | Path, *, width=640, height=256) -> Image.I
     draw = ImageDraw.Draw(canvas)
     for hz in (60, 120, 500, 1000, 5000, 10000):
         if hz <= hi:
-            y = 10 + round(height * math.log(hi/hz) / math.log(hi/lo))
+            y = _freq_y(hz, f.samplerate, height)
             draw.text((4, y-7), f'{hz} Hz' if hz < 1000 else f'{hz//1000} kHz', fill=(205,210,220))
     draw.text((67, height + 18), '0%  |  Time across full song  |  100%', fill=(205,210,220))
     return canvas
+
+
+def mark_findings(canvas: Image.Image, findings: list[dict], *, sample_rate: int,
+                  duration_s: float, width=640, height=256) -> Image.Image:
+    """Copy of the spectrogram with each finding's frequency/time ranges marked."""
+    out = canvas.copy()
+    draw = ImageDraw.Draw(out)
+    lo, hi = _freq_range(sample_rate)
+    for item in findings:
+        hz = item.get('freq_hz')
+        if not isinstance(hz, (int, float)) or not lo <= hz <= hi or duration_s <= 0:
+            continue
+        y = _freq_y(hz, sample_rate, height)
+        label = f'{hz / 1000:.1f} kHz' if hz >= 1000 else f'{hz:.0f} Hz'
+        first_x = None
+        for start, end in item.get('times') or []:
+            x0 = 67 + round(width * max(0.0, start) / duration_s)
+            x1 = 67 + round(width * min(duration_s, end) / duration_s)
+            draw.rectangle((x0, y - 3, max(x1, x0 + 1), y + 3), outline=(255, 235, 60))
+            draw.line((x0, y, x1, y), fill=(255, 235, 60))
+            first_x = x0 if first_x is None else first_x
+        draw.text(((first_x if first_x is not None else 67) + 2, max(10, y - 16)), label,
+                  fill=(255, 235, 60))
+    return out
 
 
 def render_comparison_spectrograms(comparison: str | Path | dict) -> dict[str, str]:
