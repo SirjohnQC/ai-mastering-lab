@@ -436,3 +436,14 @@ def test_label_refreshes_when_playback_ends(tmp_path, monkeypatch):
     page._poll_car()
     assert block.hear_button.text().startswith('▶') and not page._car_timer.isActive()
     page.close()
+
+
+def test_undecodable_master_leads_to_reproduce_not_endless_check(tmp_path):
+    write_library(tmp_path, targets=[str(tmp_path / 'missing_ref.mp3')])
+    track, h = write_album(tmp_path)  # 0.1 s master: exists, hashes, but load_audio refuses it
+    page = make_page(tmp_path)
+    assert page.next_step.action == 'run_check'
+    page.next_button.click()  # the real check_song
+    assert load_state(tmp_path)['checks'][track['path']]['master_hash'] == h
+    assert (page.next_step.code, page.next_step.action) == ('reproduce', 'reproduce')
+    page.close()

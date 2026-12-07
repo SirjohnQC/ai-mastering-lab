@@ -273,3 +273,24 @@ def test_apply_ratings_keeps_incomplete_without_references(tmp_path):
     assert apply_ratings(out, GOOD, S)['status'] == 'incomplete'
     stereo_out = check_song(make_row(tmp_path, kind='stereo'), make_library(), S, {})
     assert apply_ratings(stereo_out, GOOD, S)['status'] == 'incomplete'
+
+
+@pytest.mark.parametrize('kind', ['silent', 'corrupt'])
+def test_undecodable_master_keeps_its_hash_and_asks_reproduce(tmp_path, kind):
+    from mastering_lab.learning_audio import file_sha256
+    row = make_row(tmp_path)
+    master = tmp_path / 'master.wav'
+    if kind == 'silent':
+        sf.write(str(master), np.zeros((3 * RATE, 2), dtype=np.float32), RATE)
+    else:
+        master.write_bytes(b'RIFF not really a wave file')
+    out = check_song(row, make_library(), S, GOOD)
+    assert out['master_hash'] == file_sha256(master)
+    assert out['rows']['car']['reasons'] == ['reproduce']
+    assert out['status'] == 'incomplete'
+
+
+def test_missing_master_has_empty_hash(tmp_path):
+    row = make_row(tmp_path)
+    row['result']['file'] = str(tmp_path / 'gone.wav')
+    assert check_song(row, make_library(), S, GOOD)['master_hash'] == ''

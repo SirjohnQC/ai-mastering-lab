@@ -145,11 +145,16 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     margins = settings['margins']
     result = row['result']
     master_path = result.get('file')
+    # Hash first: an existing but undecodable master must still store a verdict that
+    # matches the page's hash, so the Next step says "produce again", not "run the check".
+    try:
+        master_hash = file_sha256(master_path)
+    except (OSError, TypeError, ValueError):
+        master_hash = ''
     try:
         audio, rate = load_audio(master_path)
-        master_hash = file_sha256(master_path)
     except (ValueError, RuntimeError, OSError, TypeError):
-        return apply_ratings({'master_hash': '', 'status': 'incomplete', 'rows': {
+        return apply_ratings({'master_hash': master_hash, 'status': 'incomplete', 'rows': {
             'car': {'state': 'no_vocal', 'vocal_db': None, 'harsh_delta_db': None,
                     'bass_delta_db': None, 'reasons': ['reproduce']},
             'mono': {'state': 'fail', 'reasons': ['reproduce']},
