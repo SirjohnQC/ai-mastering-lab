@@ -133,6 +133,16 @@ class _TrackBlock(QFrame):
         self.detail = QLabel()
         self.detail.setWordWrap(True)
         layout.addWidget(self.detail)
+        self.play_frame = QFrame()  # plain ▶: the master as-is, for the earbuds/headphones ratings
+        play = QHBoxLayout(self.play_frame)
+        play.setContentsMargins(4, 0, 4, 0)
+        self.play_button, self.play_hint = QPushButton(), QLabel()
+        self.play_button.setEnabled(False)
+        self.play_button.clicked.connect(lambda: page._car_click(track['path'], 'plain'))
+        self.play_hint.setStyleSheet(f'color:{MUTED};font-size:11px')
+        play.addWidget(self.play_button)
+        play.addWidget(self.play_hint, 1)
+        layout.addWidget(self.play_frame)
         self.rate_rows, self.stars, self.rate_names, self.rate_states = {}, {}, {}, {}
         for system in ('headphones', 'earbuds'):
             row = QFrame()
@@ -193,8 +203,10 @@ class _TrackBlock(QFrame):
         self.detail.setVisible(not ready or review)
         self.detail.setText(_t(lang, 'needs_review_detail' if review else
                                'missing_master' if produced else 'unproduced_detail'))
-        for widget in (*self.rate_rows.values(), self.car_frame, self.mono_label, self.notes_label):
+        for widget in (self.play_frame, *self.rate_rows.values(), self.car_frame, self.mono_label,
+                       self.notes_label):
             widget.setVisible(ready)
+        self.play_hint.setText(_t(lang, 'play_hint'))
         for system in ('headphones', 'earbuds'):
             stars = ratings.get(system)
             self.rate_rows[system].setStyleSheet('')
@@ -610,7 +622,8 @@ class LearningPage(QWidget):
         now = self._car_player.current if playing else None
         busy = self._car_preparing or self._closed
         for block in self.blocks.values():
-            for button, source, text, tip in ((block.hear_button, 'song', 'hear', 'car_hear_tip'),
+            for button, source, text, tip in ((block.play_button, 'plain', 'play', 'play_tip'),
+                                              (block.hear_button, 'song', 'hear', 'car_hear_tip'),
                                               (block.ref_button, 'reference', 'reference', 'car_ref_tip')):
                 playing_this = now == source and self._car_loaded and self._car_loaded[0] == block.track['path']
                 label = _t(lang, text)
@@ -636,15 +649,22 @@ class LearningPage(QWidget):
             return
         self._car_error = ''
         try:
-            key = (track_path, file_signature(master), reference,
-                   file_signature(reference) if reference else '',
-                   json.dumps(self.settings, sort_keys=True))
+            if source == 'plain':  # the master as-is: nothing to prepare
+                key = (track_path, 'plain', file_signature(master))
+            else:
+                key = (track_path, file_signature(master), reference,
+                       file_signature(reference) if reference else '',
+                       json.dumps(self.settings, sort_keys=True))
         except OSError as exc:
             self._car_error = str(exc)
             self._update(library=False, emit=False)
             return
         if self._car_loaded == key and self._car_player is not None:
             self._car_play(source)
+            return
+        if source == 'plain':
+            self._car_pending = key
+            self._on_car_ready(track_path, source, {'plain': Path(master)}, '')
             return
         worker = CarPairWorker(track_path, source, master, reference, copy.deepcopy(self.settings),
                                self.root / 'output' / 'learning_cache', self)
@@ -733,6 +753,11 @@ class LearningPage(QWidget):
             block.rate_rows[system].setStyleSheet(HIGHLIGHT)
             self.scroll.ensureWidgetVisible(block.rate_rows[system])
             block.stars[system][0].setFocus()
+            player = self._car_player
+            playing_it = (player is not None and player.playing and player.current == 'plain'
+                          and self._car_loaded and self._car_loaded[0] == track)
+            if not playing_it:  # [▶ Play] [★ rate]: start the song as-is, never pause it
+                self._car_click(track, 'plain')
         elif action == 'hear_car' and block:
             self.scroll.ensureWidgetVisible(block.car_frame)
 

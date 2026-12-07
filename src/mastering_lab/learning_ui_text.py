@@ -64,6 +64,11 @@ TEXT = {
     'earbuds_sim': ('Écouteurs (sim.)', 'Earbuds (sim)'),
     'note_none': ('rien à signaler', 'nothing to report'),
     'note': ('note', 'note'),
+    'play': ('▶ Écouter', '▶ Play'),
+    'play_hint': ('le master tel quel : écoute au casque ou aux écouteurs, puis note ci-dessous',
+                  'the master as-is: listen on headphones or earbuds, then rate below'),
+    'play_tip': ('Joue le master tel quel, sans simulation. Écoute-le au casque ou aux écouteurs, puis note-le.',
+                 'Plays the master as-is, no simulation. Listen on headphones or earbuds, then rate it.'),
     'hear': ('▶ écouter', '▶ hear it'),
     'reference': ('▶ référence', '▶ reference'),
     'car_ref_label': ('Référence pour l’écoute auto :', 'Reference for car listening:'),
@@ -104,7 +109,7 @@ ACTIONS = {
     'add_stems': ('Aller à ALBUM pour ajouter les stems', 'Go to ALBUM to add stems'),
     'no_vocal_stem': ('Aller à ALBUM', 'Go to ALBUM'),
     'run_check': ('Lancer la vérification', 'Run check'),
-    'play_rate': ('★ Noter cette chanson ↓', '★ Rate this song ↓'),
+    'play_rate': ('▶ Écouter et noter ↓', '▶ Play and rate ↓'),
     'hear_car': ('▶ Voir le résultat auto ↓', '▶ Show the car result ↓'),
 }
 ALBUM_ACTIONS = {'go_album', 'reproduce', 'add_stems', 'no_vocal_stem'}

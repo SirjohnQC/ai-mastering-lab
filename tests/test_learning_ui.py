@@ -534,3 +534,46 @@ def test_needs_review_song_is_not_called_unproduced(tmp_path):
     assert block.badge.text() != 'not produced yet' and 'QC' in block.detail.text()
     assert not block.rate_rows['earbuds'].isHidden() and page.run_check_button.isEnabled()
     page.close()
+
+
+def test_plain_play_button_plays_master_as_is_and_toggles(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    assert block.play_button.isEnabled() and block.play_button.text() == '▶ Play'
+    assert 'no simulation' in block.play_button.toolTip()
+    block.play_button.click()
+    assert player.pair == {'plain': tmp_path / 'song1_master.wav'} and player.current == 'plain'
+    assert calls == []  # nothing simulated
+    assert block.play_button.text().startswith('⏸') and block.hear_button.text().startswith('▶')
+    block.play_button.click()
+    assert not player.playing  # clicking the playing song pauses it
+    block.hear_button.click()  # car listening loads its own pair
+    assert player.current == 'song' and len(calls) == 1
+    page.set_language('fr')
+    assert block.play_button.text() == '▶ Écouter'
+    page.close()
+
+
+def test_rate_next_step_plays_the_song(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch, targets=[str(tmp_path / 'ref_a.wav')])
+    track_path = block.track['path']
+    state = load_state(tmp_path)
+    store_check(state, track_path, verdict(page.hashes[track_path], fingerprint=fp(tmp_path)))
+    save_state(tmp_path, state)
+    page.refresh()
+    block = page.blocks[track_path]
+    assert page.next_step.action == 'play_rate'
+    assert page.next_button.text() == '▶ Play and rate ↓'
+    page.next_button.click()
+    assert player.current == 'plain' and player.playing
+    page.next_button.click()  # pressing it again keeps the song playing
+    assert player.playing
+    page.close()
+
+
+def test_plain_play_disabled_without_master(tmp_path, monkeypatch):
+    page, block, calls, player = car_page(tmp_path, monkeypatch)
+    (tmp_path / 'song1_master.wav').unlink()
+    page.refresh()
+    block = next(iter(page.blocks.values()))
+    assert not block.play_button.isEnabled() and 'ALBUM' in block.play_button.toolTip()
+    page.close()
