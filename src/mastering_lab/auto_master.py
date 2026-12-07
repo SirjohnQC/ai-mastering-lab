@@ -131,6 +131,31 @@ def _render_limited(ffmpeg: str, source: Path, tmp: Path, gain: float, render_tp
     return report, after
 
 
+def retry_plan(*, target_lufs, target_tp, measured_lufs, measured_tp, sample_peak,
+               gain_db, render_tp):
+    """Corrected gain/ceiling for the single QC retry, or None when nothing was missed."""
+    loud = not math.isfinite(measured_lufs) or abs(measured_lufs - target_lufs) > 1.0
+    peak = not math.isfinite(measured_tp) or measured_tp > target_tp or sample_peak > 0.0
+    if not (loud or peak):
+        return None
+    if math.isfinite(measured_lufs):
+        gain_db = gain_db + (target_lufs - measured_lufs)
+    return {'reason': 'both' if loud and peak else 'loudness' if loud else 'peak',
+            'gain_db': round(max(-30.0, min(24.0, gain_db)), 2),
+            'render_tp': round(render_tp - 0.5 if peak else render_tp, 2)}
+
+
+def _qc_issues(measured_lufs, measured_tp, measured_peak, target_lufs, target_tp):
+    issues = []
+    if not math.isfinite(measured_lufs) or abs(measured_lufs - target_lufs) > 1.0:
+        issues.append(f'LUFS hors tolérance : {measured_lufs:.2f} (cible {target_lufs:.1f})')
+    if not math.isfinite(measured_tp) or measured_tp > target_tp:
+        issues.append(f'True peak trop élevé : {measured_tp:.2f} dBTP (cible {target_tp:.1f})')
+    if measured_peak > 0.0:
+        issues.append(f'Sample peak positif : {measured_peak:.2f} dBFS')
+    return issues
+
+
 def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
                 stop=None, progress=None, ffmpeg_path=None) -> dict:
     """Master one stereo WAV with verified output. Returns JSON-compatible report."""
@@ -205,13 +230,30 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
         measured_lufs = float(after['input_i'])
         measured_tp = float(after['input_tp'])
         measured_peak = _sample_peak(tmp)
-        issues = []
-        if not math.isfinite(measured_lufs) or abs(measured_lufs - target_lufs) > 1.0:
-            issues.append(f'LUFS hors tolérance : {measured_lufs:.2f} (cible {target_lufs:.1f})')
-        if not math.isfinite(measured_tp) or measured_tp > target_tp:
-            issues.append(f'True peak trop élevé : {measured_tp:.2f} dBTP (cible {target_tp:.1f})')
-        if measured_peak > 0.0:
-            issues.append(f'Sample peak positif : {measured_peak:.2f} dBFS')
+        issues = _qc_issues(measured_lufs, measured_tp, measured_peak, target_lufs, target_tp)
+        qc_retry = None
+        if issues:
+            first_gain = limiter['gain_db'] if limiter else gain
+            plan = retry_plan(target_lufs=target_lufs, target_tp=target_tp,
+                              measured_lufs=measured_lufs, measured_tp=measured_tp,
+                              sample_peak=measured_peak, gain_db=first_gain,
+                              render_tp=render_tp)
+            if plan:
+                notify('Auto Master : nouvelle passe corrigée', 85)
+                before_qc = {'lufs': measured_lufs, 'true_peak_dbtp': measured_tp,
+                             'sample_peak_dbfs': measured_peak}
+                limiter, after = _render_limited(ffmpeg, source, tmp, plan['gain_db'],
+                                                 plan['render_tp'], target_lufs, target_tp,
+                                                 meta['sample_rate'], stop=stop)
+                rendered = {'normalization_type': 'limiter'}
+                measured_lufs = float(after['input_i'])
+                measured_tp = float(after['input_tp'])
+                measured_peak = _sample_peak(tmp)
+                issues = _qc_issues(measured_lufs, measured_tp, measured_peak,
+                                    target_lufs, target_tp)
+                qc_retry = {'reason': plan['reason'], 'before': before_qc,
+                            'after': {'lufs': measured_lufs, 'true_peak_dbtp': measured_tp,
+                                      'sample_peak_dbfs': measured_peak}}
         if stop is not None and stop.is_set():
             raise MasteringCancelled('Auto Master annulé.')
         # Preserve diagnostic WAV on QC failure, but never label it as an approved master.
@@ -234,6 +276,7 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
             'ffmpeg_normalization_mode': rendered.get('normalization_type', 'unknown'),
             'limiter': limiter,
             'qc_issues': issues,
+            'qc_retry': qc_retry,
             'scope': ('Première passe technique : loudness / true peak / PCM24. '
                       'Écoute critique, traitement tonal artistique et cohérence album NON certifiés.'),
         }
