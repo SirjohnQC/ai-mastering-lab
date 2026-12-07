@@ -6,7 +6,8 @@ import json
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget,
                                QListWidgetItem, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
@@ -17,9 +18,14 @@ from .learning_library import (_key, add_paths, analysis_settings_hash, analyze_
                                needs_analysis, remove_path, save_library, set_target)
 from .learning_player import CarPlayer, prepare_car_pair
 from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
-from .learning_state import (PRODUCED, NextStep, check_for, load_state, next_step, ratings_for,
-                             save_state, set_rating, song_status, store_check)
+from .learning_state import (PRODUCED, NextStep, blocked_reasons, check_for, load_state, mark_spectrum_seen,
+                             next_step, ratings_for, ready_summary, save_state, set_rating,
+                             set_vocal_skipped, song_status, spectrum_seen, store_check, vocal_skipped)
 from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
+from .plugin_suggest import load_installed
+from .release_report import (build_report, could_sound_better, report_for, report_key, store_report,
+                             what_was_done)
+from .release_rules import format_rules
 from .ui_language import get_language
 
 GREEN, ORANGE, RED, MUTED, ACCENT = '#a6e2bd', '#f2bb8d', '#ff9f9f', '#b3b9c8', '#a99bff'
@@ -41,8 +47,15 @@ def _t(lang: str, key: str, **values) -> str:
     return _pick(lang, TEXT[key]).format(**values)
 
 
-def _reason(lang: str, code: str) -> str:
-    return '⚠ ' + (_pick(lang, REASON_TEXT[code]) if code in REASON_TEXT else code)
+_PLAIN_REASONS = {'instrumental': '', 'a_cappella': '', 'vocal_skipped': 'ⓘ '}  # not warnings
+_SEVERITY_ICON = {'ok': '✅', 'warn': '⚠', 'block': '✖', 'note': 'ⓘ'}
+
+
+def _reason(lang: str, code: str, print_error=None) -> str:
+    text = _pick(lang, REASON_TEXT[code]) if code in REASON_TEXT else code
+    if '{reason}' in text:
+        text = text.replace('{reason}', str(print_error or '?'))
+    return _PLAIN_REASONS.get(code, '⚠ ') + text
 
 
 def _db(value) -> str:
@@ -94,6 +107,31 @@ class CheckWorker(QThread):
                                                        self.ratings.get(row['path'], {})), '')
             except Exception as exc:  # check_song guards files; this is the last line of defence
                 self.item.emit(row['path'], None, str(exc) or type(exc).__name__)
+        self.done.emit()
+
+
+class ReleaseReportWorker(QThread):
+    """Builds the release report for each (track path, master file, master hash) row."""
+    item = Signal(str, object)  # track path, report
+    done = Signal()
+
+    def __init__(self, rows, report_fn, settings, cache_dir, parent=None):
+        super().__init__(parent)
+        self.rows, self.report_fn, self.settings, self.cache_dir = rows, report_fn, settings, cache_dir
+        self.stop = threading.Event()
+
+    def run(self):
+        for path, master, master_hash in self.rows:
+            if self.stop.is_set():
+                break
+            try:
+                report = self.report_fn(master, master_hash, self.settings, self.cache_dir)
+            except Exception as exc:  # build_report guards itself; this is the last line of defence
+                report = {'master_hash': master_hash, 'key': report_key(self.settings), 'rules': [],
+                          'spectrum': [], 'png': None, 'proposals': [],
+                          'error': str(exc) or type(exc).__name__}
+            if not self.stop.is_set():
+                self.item.emit(path, report)
         self.done.emit()
 
 
@@ -185,8 +223,63 @@ class _TrackBlock(QFrame):
             label.setContentsMargins(4, 0, 4, 0)
             layout.addWidget(label)
         self.notes_label.setStyleSheet(f'color:{MUTED};font-size:11px')
+        self.vocal_frame = QFrame()  # a failed vocal print: try again, or go on without it
+        vocal = QHBoxLayout(self.vocal_frame)
+        vocal.setContentsMargins(4, 0, 4, 0)
+        self.retry_button, self.skip_vocal_button = QPushButton(), QPushButton()
+        self.retry_button.clicked.connect(lambda: page._retry_vocal(track['path']))
+        self.skip_vocal_button.clicked.connect(lambda: page._skip_vocal(track['path']))
+        vocal.addWidget(self.retry_button)
+        vocal.addWidget(self.skip_vocal_button)
+        vocal.addStretch()
+        layout.addWidget(self.vocal_frame)
+        self.release_label = QLabel()
+        self.release_label.setWordWrap(True)
+        self.release_label.setContentsMargins(4, 0, 4, 0)
+        layout.addWidget(self.release_label)
+        self.spectrum_frame = QFrame()
+        spectrum = QHBoxLayout(self.spectrum_frame)
+        spectrum.setContentsMargins(4, 0, 4, 0)
+        self.spectrum_label = QLabel()
+        self.spectrum_label.setWordWrap(True)
+        spectrum.addWidget(self.spectrum_label, 1)
+        self.spectrum_picture_button, self.spectrum_seen_button = QPushButton(), QPushButton()
+        self.spectrum_picture_button.clicked.connect(self._open_picture)
+        self.spectrum_seen_button.clicked.connect(lambda: page._spectrum_seen(track['path']))
+        for b in (self.spectrum_picture_button, self.spectrum_seen_button):
+            spectrum.addWidget(b, 0, Qt.AlignTop)
+        layout.addWidget(self.spectrum_frame)
+        self.picture_path = ''
+        self.done_toggle = QPushButton()
+        self.done_toggle.setCheckable(True)
+        self.done_toggle.setObjectName('learningLink')
+        self.done_toggle.setCursor(Qt.PointingHandCursor)
+        self.done_label = QLabel()
+        self.done_label.setWordWrap(True)
+        self.done_label.setContentsMargins(14, 0, 4, 0)
+        self.done_label.setVisible(False)
+        self.done_toggle.toggled.connect(lambda _on: self._sync_done())
+        layout.addWidget(self.done_toggle, 0, Qt.AlignLeft)
+        layout.addWidget(self.done_label)
+        self.better_label = QLabel()
+        self.better_label.setWordWrap(True)
+        self.better_label.setContentsMargins(4, 0, 4, 0)
+        layout.addWidget(self.better_label)
+        self._ready = False
+        self._lang = 'en'
 
-    def update_view(self, lang, master_hash, verdict, ratings, pass_stars):
+    def _open_picture(self):
+        if self.picture_path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.picture_path))
+
+    def _sync_done(self):
+        on = self.done_toggle.isChecked()
+        self.done_toggle.setText(_t(self._lang, 'done_toggle_open' if on else 'done_toggle_closed'))
+        self.done_label.setVisible(on and self._ready)
+
+    def update_view(self, lang, master_hash, verdict, ratings, pass_stars, view=None):
+        view = view or {}
+        report, better = view.get('report'), view.get('better') or []
         produced = self.track.get('status') in PRODUCED
         self.header.setText(_t(lang, 'song', n=self.number, title=self.track.get('title', '')))
         if not produced or not master_hash:
@@ -200,12 +293,24 @@ class _TrackBlock(QFrame):
         self.badge.setStyleSheet(f'color:{color};font-weight:700')
         ready = produced and bool(master_hash)
         review = ready and self.track.get('status') == 'needs_review'
-        self.detail.setVisible(not ready or review)
-        self.detail.setText(_t(lang, 'needs_review_detail' if review else
-                               'missing_master' if produced else 'unproduced_detail'))
+        loudness = ''
+        if review and report and not report.get('error') and not view.get('blocked'):
+            loudness = next((r.get(lang, '') for r in report.get('rules') or []
+                             if r.get('code') == 'loudness'), '')
+        self.detail.setVisible(not ready or bool(loudness))
+        self.detail.setText(loudness if ready else _t(lang, 'missing_master' if produced else 'unproduced_detail'))
         for widget in (self.play_frame, *self.rate_rows.values(), self.car_frame, self.mono_label,
-                       self.notes_label):
+                       self.notes_label, self.release_label, self.done_toggle):
             widget.setVisible(ready)
+        self._ready, self._lang = ready, lang
+        self._update_release(lang, ready, report, better, view)
+        self._sync_done()
+        car_reasons = ((verdict or {}).get('rows', {}).get('car', {}).get('reasons') or [])
+        failed = ready and 'print_failed' in car_reasons and not view.get('skipped')
+        for widget in (self.vocal_frame, self.retry_button, self.skip_vocal_button):
+            widget.setVisible(failed)
+        self.retry_button.setText(_t(lang, 'retry'))
+        self.skip_vocal_button.setText(_t(lang, 'skip_vocal'))
         self.play_hint.setText(_t(lang, 'play_hint'))
         for system in ('headphones', 'earbuds'):
             stars = ratings.get(system)
@@ -234,7 +339,7 @@ class _TrackBlock(QFrame):
                     harsh=_db(car.get('harsh_delta_db')), bass=_db(car.get('bass_delta_db')))
         mark = {'pass': '✅', 'fail': '⚠'}.get(car.get('state'), _t(lang, 'car_no_vocal'))
         lines = [f'{_t(lang, "car")}{sep}{values}   {mark}']
-        lines += [_reason(lang, code) for code in car.get('reasons', [])]
+        lines += [_reason(lang, code, car.get('print_error')) for code in car.get('reasons', [])]
         self.car_label.setText('\n'.join(lines))
         mono = rows.get('mono', {})
         mono_lines = [f'{_t(lang, "mono")}{sep}' + ('ok ✅' if mono.get('state') == 'pass' else '⚠')]
@@ -247,14 +352,51 @@ class _TrackBlock(QFrame):
             notes.append(f'{_t(lang, label_key)} — {_t(lang, "note")}{sep}{body or _t(lang, "note_none")}')
         self.notes_label.setText('\n'.join(notes))
 
+    def _update_release(self, lang, ready, report, better, view):
+        sep = ' : ' if lang == 'fr' else ': '
+        title = _t(lang, 'release_title')
+        if report is None:
+            self.release_label.setText(f'{title}{sep}{_t(lang, "release_checking")}')
+        elif report.get('error'):
+            self.release_label.setText(f'{title}{sep}{_t(lang, "release_error", error=report["error"])}')
+        else:
+            self.release_label.setText(f'{title}\n{format_rules(report.get("rules") or [], lang)}')
+        shown = ready and report is not None and not report.get('error')
+        self.spectrum_frame.setVisible(shown)
+        findings = (report or {}).get('spectrum') or []
+        lines = [_t(lang, 'spectrum_clean')] if not findings else []
+        for f in findings:
+            line = f'{_SEVERITY_ICON.get(f.get("severity"), "ⓘ")} {f.get(lang, "")}'
+            if (f.get('suggestion') or {}).get(lang):
+                line += f' {f["suggestion"][lang]}'
+            lines.append(line)
+        self.spectrum_label.setText(f'{_t(lang, "spectrum_title")}\n' + '\n'.join(lines))
+        png = (report or {}).get('png')
+        self.picture_path = png if png and Path(png).is_file() else ''
+        self.spectrum_picture_button.setText(_t(lang, 'spectrum_picture'))
+        self.spectrum_picture_button.setVisible(bool(self.picture_path))
+        self.spectrum_seen_button.setText(_t(lang, 'spectrum_got_it'))
+        unseen = any(f.get('severity') == 'warn' for f in findings) and not view.get('seen')
+        self.spectrum_seen_button.setVisible(unseen)
+        done = what_was_done(self.track.get('result') or {})
+        self.done_label.setText('\n'.join('• ' + pair[1 if lang == 'en' else 0] for pair in done)
+                                or _t(lang, 'done_none'))
+        self.better_label.setVisible(ready and bool(better))
+        self.better_label.setText(f'{_t(lang, "better_title")}\n' + '\n'.join(
+            '• ' + item['en' if lang == 'en' else 'fr'] for item in better))
+
 
 class LearningPage(QWidget):
     openAlbum = Signal()
-    statusChanged = Signal(object)  # {'tracks': {path: song_status(...)}, 'next_step': NextStep}
+    reproduceRequested = Signal(str)  # track path: produce this song again on the ALBUM tab
+    statusChanged = Signal(object)  # {'tracks': {path: song_status(...)}, 'next_step': NextStep, 'summary': (fr, en)}
 
-    def __init__(self, root: Path, parent=None, *, threaded: bool = True):
+    def __init__(self, root: Path, parent=None, *, threaded: bool = True, report_fn=None):
         super().__init__(parent)
         self.root = Path(root)
+        self.report_fn = report_fn or build_report
+        self._report_worker = None
+        self._installed, self._installed_loaded = None, False
         self.threaded = threaded  # False runs workers synchronously (tests)
         self.lang = get_language()
         self.library = {'schema': 2, 'entries': [], 'album_targets': []}
@@ -434,6 +576,7 @@ class LearningPage(QWidget):
         self._compute_hashes()
         self._update()
         self._start_analysis()
+        self._start_reports()
 
     def _compute_hashes(self):
         """sha256 of each produced master, cached by cheap file signature for this session."""
@@ -469,11 +612,22 @@ class LearningPage(QWidget):
             return NextStep('checking', TEXT['checking_step'][0].format(n=n, total=total),
                             TEXT['checking_step'][1].format(n=n, total=total), None, None)
         return next_step(self.library, self.project, self.state, analyzing=self.analyzing,
-                         hashes=self.hashes, fingerprint=self._fingerprint())
+                         hashes=self.hashes, fingerprint=self._fingerprint(),
+                         report_key=report_key(self.settings))
+
+    def _report(self, path):
+        h = self.hashes.get(path)
+        return report_for(self.state, path, h, report_key(self.settings)) if h else None
 
     def _statuses(self) -> dict:
-        return {t['path']: song_status(t, self.hashes.get(t['path']), self._current_check(t['path']))
+        return {t['path']: song_status(t, self.hashes.get(t['path']), self._current_check(t['path']),
+                                       report=self._report(t['path']),
+                                       vocal_skipped=vocal_skipped(self.state, t['path']))
                 for t in self.project.get('tracks', [])}
+
+    def _summary(self, statuses: dict) -> tuple[str, str]:
+        return ready_summary(self.project, statuses,
+                             blocked_reasons(self.project, self.state, self.hashes, report_key(self.settings)))
 
     # ---- rendering ----------------------------------------------------
     def _update(self, *, library=True, emit=True):
@@ -486,7 +640,9 @@ class LearningPage(QWidget):
         self.next_button.setVisible(action is not None)
         if action is not None:
             self.next_button.setText(_pick(lang, ACTIONS.get(action, ACTIONS['go_album'])))
-        self.skip_button.setVisible(action == 'tick_targets')
+        self.skip_button.setVisible(action in ('tick_targets', 'print_failed'))
+        if action == 'print_failed':
+            self.skip_button.setText(_t(lang, 'skip_vocal'))
         self._render_steps()
         if library:
             self._render_library()
@@ -504,7 +660,9 @@ class LearningPage(QWidget):
         self.add_button.setEnabled(self._library_ok)
         self.remove_button.setEnabled(self._library_ok)
         if emit:
-            self.statusChanged.emit({'tracks': self._statuses(), 'next_step': self.next_step})
+            statuses = self._statuses()
+            self.statusChanged.emit({'tracks': statuses, 'next_step': self.next_step,
+                                     'summary': self._summary(statuses)})
 
     def _render_steps(self):
         entries = self.library.get('entries', [])
@@ -581,13 +739,32 @@ class LearningPage(QWidget):
             self._block_order = order
         self.no_tracks_label.setVisible(not tracks)
         pass_stars = self.settings['margins']['rating_pass']
+        blocked = blocked_reasons(self.project, self.state, self.hashes, report_key(self.settings))
         for track in tracks:
-            h = self.hashes.get(track['path'], '')
-            self.blocks[track['path']].track = track  # the reloaded project's copy
-            self.blocks[track['path']].update_view(
-                self.lang, h, self._current_check(track['path']),
-                ratings_for(self.state, track['path'], h), pass_stars)
+            path = track['path']
+            h = self.hashes.get(path, '')
+            ratings, verdict, report = ratings_for(self.state, path, h), self._current_check(path), self._report(path)
+            better = self._better(path, h, verdict, report, ratings, pass_stars)
+            self.blocks[path].track = track  # the reloaded project's copy
+            self.blocks[path].update_view(
+                self.lang, h, verdict, ratings, pass_stars,
+                {'report': report, 'better': better, 'blocked': path in blocked,
+                 'seen': bool(h) and spectrum_seen(self.state, h), 'skipped': vocal_skipped(self.state, path)})
         self._render_car_controls()
+
+    def _better(self, path, master_hash, verdict, report, ratings, pass_stars) -> list[dict]:
+        """The "could sound better" list; kept in the state as structured proposals when it changes."""
+        if verdict is None or report is None or report.get('error'):
+            return []
+        if not self._installed_loaded:
+            self._installed, self._installed_loaded = load_installed(), True
+        better = could_sound_better(verdict, report, ratings, self._installed, pass_stars=pass_stars)
+        entry = {'master_hash': master_hash, 'items': [item['proposal'] for item in better]}
+        current = (self.state.get('proposals') or {}).get(path)
+        if current != entry and not (current is None and not better):
+            self.state.setdefault('proposals', {})[path] = entry
+            self._save_state()
+        return better
 
     def _analyzed(self) -> list[dict]:
         return [e for e in self.library.get('entries', [])
@@ -629,7 +806,7 @@ class LearningPage(QWidget):
                 button.setText(('⏸' + label[1:]) if playing_this and label.startswith('▶') else label)
                 master = (block.track.get('result') or {}).get('file')
                 has_master = bool(master) and Path(master).is_file()
-                button.setEnabled(not busy and has_master and (source == 'song' or current is not None))
+                button.setEnabled(not busy and has_master and (source in ('song', 'plain') or current is not None))
                 button.setToolTip(_t(lang, 'car_preparing' if self._car_preparing else
                                      'car_no_master' if not has_master else
                                      'car_no_reference' if source == 'reference' and current is None else tip))
@@ -757,10 +934,39 @@ class LearningPage(QWidget):
                           and self._car_loaded and self._car_loaded[0] == track)
             if not playing_it:  # [▶ Play] [★ rate]: start the song as-is, never pause it
                 self._car_click(track, 'plain')
+        elif action == 'print_failed' and track:
+            self._retry_vocal(track)
+        elif action == 'review_spectrum' and block:
+            self.scroll.ensureWidgetVisible(block.spectrum_frame)
         elif action == 'hear_car' and block:
             self.scroll.ensureWidgetVisible(block.car_frame)
 
+    def _retry_vocal(self, track_path):
+        self.reproduceRequested.emit(track_path)
+        self.openAlbum.emit()
+
+    def _skip_vocal(self, track_path):
+        set_vocal_skipped(self.state, track_path, True)
+        verdict = self._current_check(track_path)
+        if verdict:
+            h = self.hashes.get(track_path, '')
+            store_check(self.state, track_path, apply_ratings(
+                verdict, ratings_for(self.state, track_path, h), self.settings, vocal_skipped=True))
+        self._save_state()
+        self._update(library=False)
+
+    def _spectrum_seen(self, track_path):
+        h = self.hashes.get(track_path)
+        if not h:
+            return
+        mark_spectrum_seen(self.state, h)
+        self._save_state()
+        self._update(library=False)
+
     def _skip_targets(self):
+        if self.next_step is not None and self.next_step.code == 'print_failed':
+            self._skip_vocal(self.next_step.track)
+            return
         self.state['targets_skipped'] = True
         self._save_state()
         self._update(library=False)
@@ -816,7 +1022,8 @@ class LearningPage(QWidget):
         current = check_for(self.state, path, h, self._fingerprint())
         if current:
             store_check(self.state, path,
-                        apply_ratings(current, ratings_for(self.state, path, h), self.settings))
+                        apply_ratings(current, ratings_for(self.state, path, h), self.settings,
+                                      vocal_skipped=vocal_skipped(self.state, path)))
         self._save_state()
         self._update(library=False)
 
@@ -853,6 +1060,34 @@ class LearningPage(QWidget):
         self.analyzing = (0, len(todo))
         self._update(library=False, emit=False)
         self._launch(worker)
+
+    def _start_reports(self):
+        if self._closed or self._report_worker is not None:
+            return
+        key, rows = report_key(self.settings), []
+        for track in self.project.get('tracks', []):
+            path, h = track['path'], self.hashes.get(track['path'])
+            master = (track.get('result') or {}).get('file')
+            if h and master and Path(master).is_file() and report_for(self.state, path, h, key) is None:
+                rows.append((path, master, h))
+        if not rows:
+            return
+        worker = ReleaseReportWorker(rows, self.report_fn, copy.deepcopy(self.settings),
+                                     self.root / 'output' / 'release_cache', self)
+        worker.item.connect(self._on_report_item)
+        worker.done.connect(self._on_reports_done)
+        self._report_worker = worker
+        self._launch(worker)
+
+    def _on_report_item(self, path, report):
+        if self._closed:
+            return
+        store_report(self.state, path, report)
+        self._save_state()
+        self._update(library=False)
+
+    def _on_reports_done(self):
+        self._report_worker = None
 
     def _on_analysis_progress(self, done, total):
         if self._closed:
@@ -915,7 +1150,8 @@ class LearningPage(QWidget):
         else:  # ratings may have changed while the check ran
             ratings = ratings_for(self.state, path, verdict.get('master_hash', ''))
             verdict = {**verdict, 'fingerprint': self._check_fp}
-            store_check(self.state, path, apply_ratings(verdict, ratings, self.settings))
+            store_check(self.state, path, apply_ratings(verdict, ratings, self.settings,
+                                                        vocal_skipped=vocal_skipped(self.state, path)))
             self._save_state()
         self._update(library=False)
 
@@ -925,6 +1161,7 @@ class LearningPage(QWidget):
         if self._closed:
             return
         self._update(library=False)
+        self._start_reports()
 
     def shutdown(self):
         """Stop background work for good and wait for it. Safe to call more than once."""

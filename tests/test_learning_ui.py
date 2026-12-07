@@ -68,8 +68,15 @@ def verdict(master_hash, car_reasons=(), status='incomplete', ratings=(None, Non
         'earbuds_sim': {'state': 'note', 'notes': []}}}
 
 
+def clean_report_fn(master_path, master_hash, settings, cache_dir):
+    """A canned clean release report: the real one needs FFmpeg and real audio."""
+    from mastering_lab.release_report import report_key
+    return {'master_hash': master_hash, 'key': report_key(settings), 'rules': [], 'spectrum': [],
+            'png': None, 'proposals': [], 'error': None}
+
+
 def make_page(root, lang='en'):
-    page = LearningPage(root, threaded=False)
+    page = LearningPage(root, threaded=False, report_fn=clean_report_fn)
     page.set_language(lang)
     return page
 
@@ -173,7 +180,7 @@ def test_rating_click_recomputes_stored_verdict(tmp_path):
     stored = load_state(tmp_path)['checks'][track['path']]
     assert stored['status'] == 'pass'
     assert stored['rows']['earbuds'] == {'state': 'pass', 'stars': 4}
-    assert seen[-1]['tracks'][track['path']] == 'pass'
+    assert seen[-1]['tracks'][track['path']] == 'ready'
     assert page.next_step.action == 'go_album' and page.next_step.code == 'done'
     page.close()
 
@@ -531,7 +538,7 @@ def test_needs_review_song_is_not_called_unproduced(tmp_path):
     page = make_page(tmp_path)
     block = page.blocks[track['path']]
     assert page.next_step.action == 'run_check' and 'Produce the album' not in page.next_label.text()
-    assert block.badge.text() != 'not produced yet' and 'QC' in block.detail.text()
+    assert block.badge.text() != 'not produced yet' and block.detail.isHidden()
     assert not block.rate_rows['earbuds'].isHidden() and page.run_check_button.isEnabled()
     page.close()
 
