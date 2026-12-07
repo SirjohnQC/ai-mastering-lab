@@ -95,5 +95,5 @@ def test_print_failure_does_not_abort_master(tmp_path):
                            progress=messages.append)
     assert r['status'] == 'qc_pass'
     assert r['album_vocal_print'] is None and r['album_rest_print'] is None
-    assert 'album_vocal_status' not in r
+    assert r['album_vocal_status'] == 'print_failed'
     assert any('impossible' in m for m in messages)

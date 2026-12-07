@@ -149,7 +149,7 @@ def test_old_result_without_prints_asks_reproduce(tmp_path):
 
 def test_no_vocal_stem_status(tmp_path):
     out = check_song(make_row(tmp_path, prints=False, status='no_vocal_stem'), make_library(), S, GOOD)
-    assert 'no_vocal_stem' in out['rows']['car']['reasons']
+    assert 'instrumental' in out['rows']['car']['reasons']
 
 
 def test_empty_library_is_incomplete_with_reason(tmp_path):

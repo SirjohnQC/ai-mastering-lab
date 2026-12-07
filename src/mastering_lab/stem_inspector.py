@@ -20,7 +20,7 @@ VALID_CATEGORIES = ('vocals', 'guitars', 'drums', 'bass', 'other')
 
 def classify_stem(path: Path) -> str:
     name = path.stem.lower()
-    if any(x in name for x in ('voc', 'sing', 'leadvox', 'backingvox')):
+    if any(x in name for x in ('voc', 'sing', 'vox', 'leadvox', 'backingvox')):
         return 'vocals'
     if any(x in name for x in ('guitar', 'gtr', 'acoustic', 'electric')):
         return 'guitars'

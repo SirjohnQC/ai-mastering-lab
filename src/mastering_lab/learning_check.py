@@ -45,6 +45,18 @@ REASON_TEXT: dict[str, tuple[str, str]] = {
     'no_vocal_stem': (
         'Il n’y a pas de piste voix séparée à comparer avec la musique. Ajoute une piste voix, ou accepte de ne pas vérifier la voix.',
         'There is no separate vocal stem to compare with the music. Add a vocal stem, or accept that the vocal is not checked.'),
+    'instrumental': (
+        'Instrumental : aucune piste voix trouvée, la vérification de la voix n’est pas nécessaire ✅ Il y a une voix ? Nomme son fichier de piste avec « vocal » ou « vox », puis produis à nouveau.',
+        'Instrumental: no vocal stem found, vocal check not needed ✅ Has a vocal? Name its stem file with \'vocal\' or \'vox\' and produce again.'),
+    'a_cappella': (
+        'A cappella : pas de musique à comparer ✅',
+        'A cappella: no music to compare against ✅'),
+    'print_failed': (
+        'Impossible de préparer la vérification de la voix : {reason}.',
+        'Couldn\'t prepare the vocal check: {reason}.'),
+    'vocal_skipped': (
+        'voix non vérifiée (ignorée)',
+        'vocal not checked (skipped)'),
     'reproduce': (
         'Ce master est ancien ou ses fichiers sont absents ou illisibles : on ne peut pas le vérifier. Produis ce titre à nouveau.',
         'This master is old, or its files are missing or unreadable: it cannot be checked. Produce this song again.'),
@@ -63,7 +75,8 @@ REASON_TEXT: dict[str, tuple[str, str]] = {
 }
 
 # Reasons that make a row fail; the rest are informational or explain a missing verdict.
-_NON_FAILING = {'no_references', 'no_stems', 'no_vocal_stem', 'reproduce'}
+_NON_FAILING = {'no_references', 'no_stems', 'no_vocal_stem', 'reproduce',
+                'instrumental', 'a_cappella', 'print_failed', 'vocal_skipped'}
 
 
 def _block_rms(x: np.ndarray, block: int, count: int) -> np.ndarray:
@@ -205,8 +218,12 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     no_vocal_reason = None
     if row.get('kind') != 'stems':
         no_vocal_reason = 'no_stems'
-    elif status in ('no_vocal_stem', 'all_vocal'):
-        no_vocal_reason = 'no_vocal_stem'
+    elif status == 'no_vocal_stem':
+        no_vocal_reason = 'instrumental'
+    elif status == 'all_vocal':
+        no_vocal_reason = 'a_cappella'
+    elif status == 'print_failed':
+        no_vocal_reason = 'print_failed'
     elif status != 'ok':
         no_vocal_reason = 'reproduce'
     else:
@@ -222,6 +239,9 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     if prints is False:
         car_state = 'fail'
         car_reasons.insert(0, 'vocal_silent')
+    elif no_vocal_reason in ('instrumental', 'a_cappella'):
+        car_reasons.insert(0, no_vocal_reason)
+        car_state = 'fail' if any(r not in _NON_FAILING for r in car_reasons) else 'pass'
     elif no_vocal_reason:
         car_state = 'no_vocal'
         car_reasons.insert(0, no_vocal_reason)
@@ -238,8 +258,6 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
         if mono_db is not None and plain_db is not None \
                 and mono_db - plain_db < -margins['mono_max_vocal_drop_db']:
             mono_reasons.append('mono_vocal_drop')
-    if car_state == 'no_vocal':
-        vocal_db = None
 
     plain = tone['plain']
     mono_part = []
@@ -254,9 +272,12 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     if targets and tone['earbuds']['harsh_db'] - _mean(targets, 'earbuds', 'harsh_db') > margins['harsh_db']:
         earbuds_notes.append('earbuds_harsh')
 
+    car_row = {'state': car_state, 'vocal_db': vocal_db, 'harsh_delta_db': harsh_delta,
+               'bass_delta_db': bass_delta, 'reasons': car_reasons}
+    if no_vocal_reason == 'print_failed':
+        car_row['print_error'] = result.get('album_vocal_print_error')
     rows = {
-        'car': {'state': car_state, 'vocal_db': vocal_db, 'harsh_delta_db': harsh_delta,
-                'bass_delta_db': bass_delta, 'reasons': car_reasons},
+        'car': car_row,
         'mono': {'state': 'fail' if mono_reasons else 'pass', 'reasons': mono_reasons},
         'phone': {'state': 'note', 'notes': phone_notes},
         'earbuds_sim': {'state': 'note', 'notes': earbuds_notes},
@@ -266,14 +287,19 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
                          ratings, settings)
 
 
-def apply_ratings(verdict: dict, ratings: dict, settings: dict) -> dict:
+def apply_ratings(verdict: dict, ratings: dict, settings: dict, *, vocal_skipped: bool = False) -> dict:
     """A copy of the verdict with the rating rows and the status rebuilt from these ratings.
 
     The one place where PASS / NOT YET / incomplete is decided. 'no_references' in the
     car row means nothing in the library was analyzed, so there is no verdict yet.
+    With vocal_skipped, a car row stuck on 'print_failed' is decided from its other reasons.
     """
     margins = settings['margins']
     rows = copy.deepcopy(verdict.get('rows', {}))
+    car = rows.get('car', {})
+    if vocal_skipped and 'print_failed' in car.get('reasons', []):
+        car['reasons'] = ['vocal_skipped' if r == 'print_failed' else r for r in car['reasons']]
+        car['state'] = 'fail' if any(r not in _NON_FAILING for r in car['reasons']) else 'pass'
     rows['headphones'] = _rating(ratings.get('headphones'), margins)
     rows['earbuds'] = _rating(ratings.get('earbuds'), margins)
     states = [rows.get(k, {}).get('state') for k in ('headphones', 'earbuds', 'car', 'mono')]

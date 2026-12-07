@@ -325,15 +325,21 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
         raise MasteringCancelled('Annulation demandée avant les rendus voix/reste.')
     if progress:
         progress(f'{folder.name} : rendu voix seule / reste (vérification de la voix)')
-    try:
-        prints = render_stem_prints(folder, mixes[selected], prepared, target_dir,
-                                    reports[selected], fn)
-    except Exception as exc:
-        # Auxiliary prints must never block the master. No status key: the next
-        # run retries (can_reuse_master) and the vocal check says "produce again".
-        if progress:
-            progress(f'{folder.name} : rendu voix/reste impossible ({exc}), mastering continué')
-        prints = {'album_vocal_print': None, 'album_rest_print': None}
+    prints = None
+    for attempt in (1, 2):
+        try:
+            prints = render_stem_prints(folder, mixes[selected], prepared, target_dir,
+                                        reports[selected], fn)
+            break
+        except Exception as exc:
+            # Auxiliary prints must never block the master: retry once, then record
+            # 'print_failed' so the vocal check can explain it and offer to skip.
+            if progress:
+                progress(f'{folder.name} : rendu voix/reste impossible ({exc})'
+                         + (', nouvel essai' if attempt == 1 else ', mastering continué'))
+            if attempt == 2:
+                prints = {'album_vocal_print': None, 'album_rest_print': None,
+                          'album_vocal_status': 'print_failed', 'album_vocal_print_error': str(exc)}
     master = master_fn or master_song
     result = dict(master(Path(rendered[selected]), output_dir / 'masters', stop=stop))
     result.update({
