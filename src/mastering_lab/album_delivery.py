@@ -7,9 +7,10 @@ from uuid import uuid4
 
 from .album_export_naming import safe_slug
 from .auto_master import MasteringCancelled
+from .release_rules import qc_sort
 
 
-def export_album_masters(project, destination, *, stop=None, progress=None):
+def export_album_masters(project, destination, *, stop=None, progress=None, release=None):
     """Publish a new delivery folder only once every master was copied."""
     tracks = project['tracks']
     if not tracks:
@@ -20,7 +21,8 @@ def export_album_masters(project, destination, *, stop=None, progress=None):
         result = track.get('result') or {}
         title = track.get('title') or f'Piste {number}'
         source = Path(result.get('file') or '.')
-        if (track.get('status') != 'qc_pass' or result.get('status') != 'qc_pass'
+        if (track.get('status') not in ('qc_pass', 'needs_review')
+                or qc_sort(result, release)[0] not in ('pass', 'accepted')
                 or source.suffix.lower() != '.wav' or not source.is_file()
                 or source.stat().st_size == 0):
             unavailable.append(f'{number:02d} · {title}')

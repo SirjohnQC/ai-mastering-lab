@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from .release_rules import qc_sort
 
 PIPELINE_ID = 'album_preferences_select_v4'
 
@@ -35,8 +36,13 @@ def source_signature(path: str | Path, kind: str) -> str:
 
 def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=False, auto_cleanup=False) -> bool:
     result = row.get('result') or {}
-    if row.get('status') != 'qc_pass' or result.get('status') != 'qc_pass':
+    if row.get('force_reproduce'):
         return False
+    for status in (row.get('status'), result.get('status')):
+        if status == 'qc_pass':
+            continue
+        if status != 'needs_review' or qc_sort(result)[0] != 'accepted':
+            return False
     if result.get('album_auto_cleanup_enabled', False) != auto_cleanup:
         return False
     # Masters made by loudnorm's dynamic AGC are re-rendered with the limiter path.

@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QListWidget, QPlainTextEdit, QPushButton, QVBoxLayout)
 
 from .release_preflight import format_preflight
+from .release_rules import format_rules
 
 
 class ExportReviewDialog(QDialog):
@@ -85,7 +86,10 @@ class ExportReviewDialog(QDialog):
 
     def _add_track(self, row, label):
         check = row.get('preflight')
-        details = format_preflight(check, self.language) if check else row['error']
+        if row.get('rules'):
+            details = format_rules(row['rules'], self.language)
+        else:
+            details = format_preflight(check, self.language) if check else row['error']
         self._add(f"{label} · {row['number']:02d} · {row['title']}", details,
                   [(row['file'], 'full')] if row['file'] else [])
 

@@ -21,7 +21,7 @@ class PreflightTests(unittest.TestCase):
         sf.write(self.path, data, sr, subtype=subtype)
 
     def test_clean_file_unchanged_and_report_written(self):
-        t = np.arange(48000 * 11) / 48000
+        t = np.arange(48000 * 31) / 48000
         a = .25 * np.sin(2 * np.pi * 440 * t)
         self.write(np.column_stack((a, a)))
         before = self.path.read_bytes()

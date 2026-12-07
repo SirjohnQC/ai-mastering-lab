@@ -5,9 +5,11 @@ from tempfile import NamedTemporaryFile
 
 from .auto_master import MasteringCancelled
 from .release_preflight import run_preflight
+from .release_rules import evaluate, format_rules, overall, release_settings
 
 
-def check_album_release(tracks, target, *, stop=None, progress=None):
+def check_album_release(tracks, target, *, stop=None, progress=None, release=None):
+    release = release or release_settings({})
     rows = []
     for index, track in enumerate(tracks, 1):
         _check_cancelled(stop)
@@ -22,7 +24,8 @@ def check_album_release(tracks, target, *, stop=None, progress=None):
         else:
             try:
                 report = run_preflight(path, write_report=False, stop=stop)
-                row.update(status=report['status'], preflight=report)
+                rules = evaluate(report, release)
+                row.update(status=_status_from_rules(rules), preflight=report, rules=rules)
             except MasteringCancelled:
                 raise
             except Exception as exc:
@@ -56,6 +59,15 @@ def check_album_release(tracks, target, *, stop=None, progress=None):
     return report
 
 
+def _status_from_rules(rules):
+    level = overall(rules)
+    if level == 'block':
+        return 'needs_review'
+    if level == 'warn' or any(r['severity'] == 'note' and r['code'] != 'loudness' for r in rules):
+        return 'technical_pass_with_notes'
+    return 'technical_pass'
+
+
 def _check_cancelled(stop):
     if stop is not None and stop.is_set():
         raise MasteringCancelled('Contrôle avant sortie annulé.')
@@ -79,7 +91,10 @@ def format_album_release(report):
         lines.append(f"Silence début / fin  {audio['initial_silence_seconds']:.2f} s / "
                      f"{audio['final_silence_seconds']:.2f} s  ·  "
                      f"{audio['clipped_frames']} frame(s) au maximum numérique")
-        lines.extend(check['issues'] + check['warnings'])
+        if row.get('rules'):
+            lines.append(format_rules(row['rules'], 'fr'))
+        else:
+            lines.extend(check['issues'] + check['warnings'])
         lines.append('')
     if report['listen_transitions']:
         lines.append('Enchaînements à écouter · écart de niveau intégré ≥ 2 LU')

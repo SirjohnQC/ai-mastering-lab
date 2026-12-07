@@ -38,8 +38,8 @@ def analyze_wav(path, *, measure_loudness=None, write_report=True, stop=None):
         if sample_rate not in (44100, 48000, 88200, 96000):
             warnings.append(f'Fréquence inhabituelle pour la distribution : {sample_rate} Hz.')
         duration = frames / sample_rate
-        if duration < 10:
-            warnings.append('Durée inférieure à 10 secondes : vérifier que le morceau est complet.')
+        if duration < 30:
+            warnings.append('Durée inférieure à 30 secondes : vérifier que le morceau est complet.')
         peak = 0.0
         clip_frames = 0
         nonfinite = 0
@@ -79,7 +79,7 @@ def analyze_wav(path, *, measure_loudness=None, write_report=True, stop=None):
         tail_silence = (frames - last_active - 1) / sample_rate
         if lead_silence > 2:
             warnings.append(f'Silence initial prolongé : {lead_silence:.2f} s.')
-        if tail_silence > 3:
+        if tail_silence > 10:
             warnings.append(f'Silence final prolongé : {tail_silence:.2f} s.')
     rms_db = 10 * math.log10(power / n) if power > 0 and n else None
     peak_db = 20 * math.log10(peak) if peak > 0 else None
@@ -198,8 +198,8 @@ def _issue_to_english(message):
        'True peak exceeds -1 dBTP: verify lossy encoding.'),
       ('Pour un export master haute résolution, préférer PCM 24 bits.',
        'Prefer 24-bit PCM for a high-resolution master.'),
-      ('Durée inférieure à 10 secondes : vérifier que le morceau est complet.',
-       'Duration under 10 seconds: verify the track is complete.'),
+      ('Durée inférieure à 30 secondes : vérifier que le morceau est complet.',
+       'Duration under 30 seconds: verify the track is complete.'),
       ('LUFS et true peak non mesurés : FFmpeg requis pour validation complète.',
        'LUFS and true peak not measured: FFmpeg is required for full validation.'),
       ('Le WAV semble entièrement silencieux (seuil −60 dBFS).',
