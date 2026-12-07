@@ -74,10 +74,13 @@ def store_check(state: dict, track_path: str, verdict: dict) -> None:
     state.setdefault('checks', {})[track_path] = verdict
 
 
-def check_for(state: dict, track_path: str, master_hash: str) -> dict | None:
+def check_for(state: dict, track_path: str, master_hash: str, fingerprint: str | None = None) -> dict | None:
+    """The stored verdict if it is for this master and (given a fingerprint) these references and settings."""
     verdict = state.get('checks', {}).get(track_path)
     if not verdict or not master_hash or verdict.get('master_hash') != master_hash:
         return None
+    if fingerprint is not None and verdict.get('fingerprint') != fingerprint:
+        return None  # references, library or settings changed since: out of date
     return verdict
 
 
@@ -98,7 +101,7 @@ def _first_failing(verdict: dict) -> str | None:
 
 
 def next_step(library: dict, project: dict, state: dict, *,
-              analyzing: tuple[int, int] | None, hashes: dict) -> NextStep:
+              analyzing: tuple[int, int] | None, hashes: dict, fingerprint: str | None = None) -> NextStep:
     """The one thing the owner should do now. The first matching rule wins."""
     entries = library.get('entries', [])
     if not entries:
@@ -136,7 +139,7 @@ def next_step(library: dict, project: dict, state: dict, *,
                          f'Le master de « {t["title"]} » est introuvable ou illisible : produis-la à nouveau sur l’onglet ALBUM.',
                          f'The master of “{t["title"]}” is missing or unreadable: produce it again on the ALBUM tab.',
                          'reproduce', t['path'])
-        verdict = check_for(state, t['path'], h)
+        verdict = check_for(state, t['path'], h, fingerprint)
         if verdict is None:
             return _step('run_check',
                          f'Lance la vérification de « {t["title"]} ».',

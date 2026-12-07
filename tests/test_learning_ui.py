@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QApplication
 
 from mastering_lab import learning_ui
 from mastering_lab.learning_audio import file_sha256
-from mastering_lab.learning_check import REASON_TEXT
+from mastering_lab.learning_check import REASON_TEXT, check_fingerprint
+from mastering_lab.learning_library import load_library
+from mastering_lab.learning_simulate import load_settings
 from mastering_lab.learning_state import load_state, save_state, store_check
 from mastering_lab.learning_ui import LearningPage
 
@@ -46,13 +48,18 @@ def write_album(root, produced=True):
     return track, file_sha256(master)
 
 
-def verdict(master_hash, car_reasons=(), status='incomplete', ratings=(None, None)):
+def fp(root):
+    """The fingerprint the page computes for the library and settings now on disk."""
+    return check_fingerprint(load_library(root), load_settings(root))
+
+
+def verdict(master_hash, car_reasons=(), status='incomplete', ratings=(None, None), fingerprint=None):
     def rating(stars):
         if stars is None:
             return {'state': 'unrated', 'stars': None}
         return {'state': 'pass' if stars >= 4 else 'fail', 'stars': stars}
     failing = [r for r in car_reasons if r not in ('no_stems', 'no_vocal_stem', 'reproduce')]
-    return {'master_hash': master_hash, 'status': status, 'rows': {
+    return {'master_hash': master_hash, 'fingerprint': fingerprint, 'status': status, 'rows': {
         'headphones': rating(ratings[0]), 'earbuds': rating(ratings[1]),
         'car': {'state': 'fail' if failing else 'pass', 'vocal_db': 1.0 if failing else 4.2,
                 'harsh_delta_db': 0.4, 'bass_delta_db': -1.0, 'reasons': list(car_reasons)},
@@ -155,7 +162,7 @@ def test_rating_click_recomputes_stored_verdict(tmp_path):
     write_library(tmp_path, targets=[str(tmp_path / 'missing_ref.mp3')])
     track, h = write_album(tmp_path)
     state = load_state(tmp_path)
-    store_check(state, track['path'], verdict(h))
+    store_check(state, track['path'], verdict(h, fingerprint=fp(tmp_path)))
     save_state(tmp_path, state)
     page = make_page(tmp_path)
     seen = []
@@ -175,7 +182,7 @@ def test_failed_car_shows_plain_reason(tmp_path):
     write_library(tmp_path, targets=[str(tmp_path / 'missing_ref.mp3')])
     track, h = write_album(tmp_path)
     state = load_state(tmp_path)
-    store_check(state, track['path'], verdict(h, ['vocal_buried'], 'not_yet', (5, 5)))
+    store_check(state, track['path'], verdict(h, ['vocal_buried'], 'not_yet', (5, 5), fp(tmp_path)))
     state['ratings'][track['path']] = {'master_hash': h, 'headphones': 5, 'earbuds': 5}
     save_state(tmp_path, state)
     page = make_page(tmp_path)
@@ -307,7 +314,7 @@ def car_page(tmp_path, monkeypatch, entries=None, targets=()):
             pair['reference'] = Path('r.wav')
         return pair
     monkeypatch.setattr(learning_ui, 'prepare_car_pair', fake_prepare)
-    monkeypatch.setattr(learning_ui, 'needs_analysis', lambda entry: False)
+    monkeypatch.setattr(learning_ui, 'needs_analysis', lambda entry, settings=None: False)
     page = LearningPage(tmp_path, threaded=False)
     page.set_language('en')
     page._player_factory = lambda: player
@@ -463,4 +470,53 @@ def test_wrong_type_settings_do_not_crash_and_are_explained(tmp_path):
     assert 'under 4 stars' in page.blocks[track['path']].rate_states['headphones'].text()
     page.set_language('fr')
     assert 'valeur par défaut' in page.error_label.text()
+    page.close()
+
+
+def test_stored_verdict_goes_out_of_date_when_targets_or_settings_change(tmp_path):
+    entries = [{'path': str(tmp_path / n), 'title': n, 'signature': 'x', 'bitrate_kbps': None,
+                'low_bitrate': False, 'analysis': ANALYSIS, 'error': ''} for n in ('ref_a.mp3', 'ref_b.mp3')]
+    write_library(tmp_path, entries, targets=[entries[0]['path']])
+    track, h = write_album(tmp_path)
+    state = load_state(tmp_path)
+    store_check(state, track['path'], verdict(h, status='pass', ratings=(5, 5), fingerprint=fp(tmp_path)))
+    state['ratings'][track['path']] = {'master_hash': h, 'headphones': 5, 'earbuds': 5}
+    save_state(tmp_path, state)
+    page = make_page(tmp_path)
+    assert page.next_step.code == 'done'
+    page.library_list.item(1).setCheckState(Qt.Checked)  # one more target
+    assert (page.next_step.code, page.next_step.action) == ('run_check', 'run_check')
+    page.library_list.item(1).setCheckState(Qt.Unchecked)  # back to what was checked
+    assert page.next_step.code == 'done'
+    settings = tmp_path / 'settings' / 'learning_settings.json'
+    data = json.loads(settings.read_text(encoding='utf-8'))
+    data['margins']['harsh_db'] = 0.5
+    settings.write_text(json.dumps(data), encoding='utf-8')
+    page.refresh()
+    assert page.next_step.action == 'run_check'
+    assert page.blocks[track['path']].badge.text() == 'not checked yet'
+    page.close()
+
+
+def test_car_settings_change_reanalyzes_references(tmp_path, monkeypatch):
+    from mastering_lab.learning_library import analysis_settings_hash
+    song = tmp_path / 'loved.wav'
+    sf.write(str(song), np.zeros((100, 2), dtype=np.float32), 22050)
+    calls = []
+
+    def fake(entry, settings):
+        calls.append(settings['car']['bass_shelf_db'])
+        return {**entry, 'analysis': ANALYSIS, 'signature': 's',
+                'settings_hash': analysis_settings_hash(settings)}
+    monkeypatch.setattr(learning_ui, 'analyze_entry', fake)
+    page = make_page(tmp_path)
+    page._add_paths([str(song)])
+    page.refresh()
+    assert calls == [6.0]  # unchanged settings: not analyzed again
+    settings = tmp_path / 'settings' / 'learning_settings.json'
+    data = json.loads(settings.read_text(encoding='utf-8'))
+    data['car']['bass_shelf_db'] = 9.0
+    settings.write_text(json.dumps(data), encoding='utf-8')
+    page.refresh()
+    assert calls == [6.0, 9.0]
     page.close()

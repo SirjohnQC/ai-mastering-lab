@@ -1,6 +1,7 @@
 """Reference library for the Learning tab (schema 2) with legacy import and a schema-1 compat file."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -125,11 +126,20 @@ def set_target(library, path, ticked: bool) -> None:
     library['album_targets'] = [*others, entry['path']] if ticked else others
 
 
-def needs_analysis(entry) -> bool:
+def analysis_settings_hash(settings) -> str:
+    """Hash of the simulation settings an analysis depends on (margins only affect verdicts)."""
+    used = {k: v for k, v in settings.items() if k not in ('schema', 'margins')}
+    return hashlib.sha256(json.dumps(used, sort_keys=True).encode('utf-8')).hexdigest()[:16]
+
+
+def needs_analysis(entry, settings=None) -> bool:
+    """True when the file is new or changed, or (given settings) was measured with other ones."""
     path = Path(entry['path'])
     if not path.is_file():
         return False
     if entry.get('analysis') is None:
+        return True
+    if settings is not None and entry.get('settings_hash') != analysis_settings_hash(settings):
         return True
     try:
         return entry.get('signature') != file_signature(path)
@@ -152,7 +162,7 @@ def analyze_entry(entry, settings) -> dict:
         analysis['sample_rate'] = int(rate)
         analysis['duration_seconds'] = round(len(audio) / rate, 2)
         out.update(signature=signature, bitrate_kbps=bitrate, low_bitrate=low,
-                   analysis=analysis, error='')
+                   analysis=analysis, error='', settings_hash=analysis_settings_hash(settings))
     except Exception as exc:  # corrupt files raise various soundfile/ffmpeg errors
         out.update(analysis=None, error=str(exc) or type(exc).__name__)
     return out

@@ -294,3 +294,22 @@ def test_missing_master_has_empty_hash(tmp_path):
     row = make_row(tmp_path)
     row['result']['file'] = str(tmp_path / 'gone.wav')
     assert check_song(row, make_library(), S, GOOD)['master_hash'] == ''
+
+
+def test_fingerprint_follows_targets_library_and_settings(tmp_path):
+    import copy
+    from mastering_lab.learning_check import check_fingerprint
+    lib = make_library()
+    base = check_fingerprint(lib, S)
+    assert check_fingerprint(copy.deepcopy(lib), copy.deepcopy(S)) == base
+    ticked = copy.deepcopy(lib); ticked['album_targets'] = ['ref1.wav']
+    assert check_fingerprint(ticked, S) != base
+    removed = copy.deepcopy(lib); removed['entries'].pop()
+    assert check_fingerprint(removed, S) != base
+    pending = copy.deepcopy(lib); pending['entries'].append({'path': 'new.wav', 'analysis': None})
+    assert check_fingerprint(pending, S) == base  # not analyzed yet: not used by the check
+    changed = copy.deepcopy(lib); changed['entries'][0]['signature'] = 'other'
+    assert check_fingerprint(changed, S) != base
+    edited = copy.deepcopy(S); edited['margins']['harsh_db'] = 9.0
+    assert check_fingerprint(lib, edited) != base
+    assert check_song(make_row(tmp_path), lib, S, GOOD)['fingerprint'] == base

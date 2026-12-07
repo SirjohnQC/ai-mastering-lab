@@ -164,3 +164,16 @@ def test_done_uses_real_count():
     step = next_step(_lib(), _proj(_row('A'), _row('B'), _row('C')), s, analyzing=None,
                      hashes={'A': 'hA', 'B': 'hB', 'C': 'hC'})
     assert step.en == 'All 3 songs are good everywhere. Next: Check & export on the ALBUM tab.'
+
+
+def test_out_of_date_fingerprint_asks_run_check():
+    s = _state(); _rated(s)
+    v = _verdict('hA'); v['fingerprint'] = 'f1'
+    store_check(s, 'A', v)
+    assert check_for(s, 'A', 'hA', 'f1') == v
+    assert check_for(s, 'A', 'hA', 'f2') is None
+    assert check_for(s, 'A', 'hA') == v  # no fingerprint given: only the master is compared
+    step = next_step(_lib(), _proj(_row()), s, analyzing=None, hashes={'A': 'hA'}, fingerprint='f2')
+    assert (step.code, step.action, step.track) == ('run_check', 'run_check', 'A')
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes={'A': 'hA'},
+                     fingerprint='f1').code == 'done'

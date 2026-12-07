@@ -147,3 +147,17 @@ def test_compat_file_feeds_old_loader(tmp_path):
     save_library(root, lib)
     ctx = reference_learning.load_active_context(root / 'settings' / 'reference_learning.json')
     assert ctx['count'] == 2
+
+
+def test_settings_change_requires_new_analysis(tmp_path):
+    import copy
+    e = analyze_entry(entry(write_wav(tmp_path / 'a.wav')), DEFAULT_SETTINGS)
+    assert e['settings_hash'] and not needs_analysis(e, DEFAULT_SETTINGS)
+    margins_only = copy.deepcopy(DEFAULT_SETTINGS)
+    margins_only['margins']['vocal_db'] = 9.0  # margins change verdicts, not measurements
+    assert not needs_analysis(e, margins_only)
+    car = copy.deepcopy(DEFAULT_SETTINGS)
+    car['car']['bass_shelf_db'] = 9.0
+    assert needs_analysis(e, car)
+    assert not needs_analysis(analyze_entry(e, car), car)
+    assert not needs_analysis(e)  # without settings only the file signature counts

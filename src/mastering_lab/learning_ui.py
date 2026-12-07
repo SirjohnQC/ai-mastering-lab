@@ -12,9 +12,9 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 
 from .album_project import load_project
 from .learning_audio import file_sha256, file_signature
-from .learning_check import REASON_TEXT, apply_ratings, check_song
-from .learning_library import (_key, add_paths, analyze_entry, load_library, needs_analysis,
-                               remove_path, save_library, set_target)
+from .learning_check import REASON_TEXT, apply_ratings, check_fingerprint, check_song
+from .learning_library import (_key, add_paths, analysis_settings_hash, analyze_entry, load_library,
+                               needs_analysis, remove_path, save_library, set_target)
 from .learning_player import CarPlayer, prepare_car_pair
 from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
 from .learning_state import (NextStep, check_for, load_state, next_step, ratings_for, save_state,
@@ -256,6 +256,7 @@ class LearningPage(QWidget):
         self._errors: list[tuple[str, str]] = []
         self._message = self._message_library = ''
         self._check_errors: list[tuple[str, str]] = []
+        self._check_fp = ''
         self._library_ok = True
         self._car_worker = self._car_player = None
         self._car_pending = None
@@ -433,9 +434,12 @@ class LearningPage(QWidget):
                 continue
             self.hashes[track['path']] = cached[1]
 
+    def _fingerprint(self) -> str:
+        return check_fingerprint(self.library, self.settings)
+
     def _current_check(self, path):
         h = self.hashes.get(path)
-        return check_for(self.state, path, h) if h else None
+        return check_for(self.state, path, h, self._fingerprint()) if h else None
 
     def _compute_next(self) -> NextStep:
         if not self._library_ok:
@@ -446,8 +450,8 @@ class LearningPage(QWidget):
             n, total = min(self.checking[0] + 1, self.checking[1]), self.checking[1]
             return NextStep('checking', TEXT['checking_step'][0].format(n=n, total=total),
                             TEXT['checking_step'][1].format(n=n, total=total), None, None)
-        return next_step(self.library, self.project, self.state,
-                         analyzing=self.analyzing, hashes=self.hashes)
+        return next_step(self.library, self.project, self.state, analyzing=self.analyzing,
+                         hashes=self.hashes, fingerprint=self._fingerprint())
 
     def _statuses(self) -> dict:
         out = {}
@@ -779,7 +783,7 @@ class LearningPage(QWidget):
         if not h:
             return
         set_rating(self.state, path, h, system, stars)
-        current = check_for(self.state, path, h)
+        current = check_for(self.state, path, h, self._fingerprint())
         if current:
             store_check(self.state, path,
                         apply_ratings(current, ratings_for(self.state, path, h), self.settings))
@@ -799,10 +803,11 @@ class LearningPage(QWidget):
             return
         todo = []
         for entry in self.library.get('entries', []):
-            if not needs_analysis(entry):
+            if not needs_analysis(entry, self.settings):
                 continue
             try:
-                attempt = (_key(entry['path']), file_signature(entry['path']))
+                attempt = (_key(entry['path']), file_signature(entry['path']),
+                           analysis_settings_hash(self.settings))
             except OSError:
                 continue
             if attempt not in self._tried:  # a failed file is not retried until it changes
@@ -852,6 +857,7 @@ class LearningPage(QWidget):
             return
         ratings = {t['path']: ratings_for(self.state, t['path'], self.hashes.get(t['path'], ''))
                    for t in rows}
+        self._check_fp = self._fingerprint()  # what these verdicts are measured against
         worker = CheckWorker(copy.deepcopy(rows), copy.deepcopy(self.library),
                              copy.deepcopy(self.settings), ratings, self)
         worker.progress.connect(self._on_check_progress)
@@ -878,6 +884,7 @@ class LearningPage(QWidget):
             self._check_errors.append((title, error))
         else:  # ratings may have changed while the check ran
             ratings = ratings_for(self.state, path, verdict.get('master_hash', ''))
+            verdict = {**verdict, 'fingerprint': self._check_fp}
             store_check(self.state, path, apply_ratings(verdict, ratings, self.settings))
             self._save_state()
         self._update(library=False)

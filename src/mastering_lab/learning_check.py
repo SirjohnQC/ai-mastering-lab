@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
 
 from .learning_audio import file_sha256, load_audio
-from .learning_library import target_entries
+from .learning_library import _key, target_entries
 from .learning_measure import measure_systems, vocal_clarity_db
 
 THIN_BASS_DB = 6.0
@@ -141,8 +143,22 @@ def _mean(entries, system, key) -> float:
     return float(np.mean([e['analysis'][system][key] for e in entries]))
 
 
+def check_fingerprint(library: dict, settings: dict) -> str:
+    """What a verdict was measured against: the targets, the whole library and the settings.
+
+    A stored verdict whose fingerprint differs from the current one is out of date.
+    """
+    def part(entries):
+        return sorted([_key(e['path']), e.get('signature') or '', e.get('settings_hash') or '']
+                      for e in entries)
+    analyzed = [e for e in library.get('entries', []) if e.get('analysis') is not None]
+    data = {'targets': part(target_entries(library)), 'library': part(analyzed), 'settings': settings}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, default=str).encode('utf-8')).hexdigest()
+
+
 def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     margins = settings['margins']
+    fingerprint = check_fingerprint(library, settings)
     result = row['result']
     master_path = result.get('file')
     # Hash first: an existing but undecodable master must still store a verdict that
@@ -154,7 +170,8 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
     try:
         audio, rate = load_audio(master_path)
     except (ValueError, RuntimeError, OSError, TypeError):
-        return apply_ratings({'master_hash': master_hash, 'status': 'incomplete', 'rows': {
+        return apply_ratings({'master_hash': master_hash, 'fingerprint': fingerprint,
+                              'status': 'incomplete', 'rows': {
             'car': {'state': 'no_vocal', 'vocal_db': None, 'harsh_delta_db': None,
                     'bass_delta_db': None, 'reasons': ['reproduce']},
             'mono': {'state': 'fail', 'reasons': ['reproduce']},
@@ -242,7 +259,8 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
         'phone': {'state': 'note', 'notes': phone_notes},
         'earbuds_sim': {'state': 'note', 'notes': earbuds_notes},
     }
-    return apply_ratings({'master_hash': master_hash, 'status': 'incomplete', 'rows': rows},
+    return apply_ratings({'master_hash': master_hash, 'fingerprint': fingerprint,
+                          'status': 'incomplete', 'rows': rows},
                          ratings, settings)
 
 
