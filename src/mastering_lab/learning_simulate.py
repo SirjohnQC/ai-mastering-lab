@@ -24,6 +24,14 @@ DEFAULT_SETTINGS: dict = {
     'release': {'tp_ok_dbtp': -0.95, 'tp_block_dbtp': -0.5, 'lead_silence_s': 2.0,
                 'tail_silence_s': 10.0, 'min_length_s': 30.0, 'accept_lufs_min': -16.0,
                 'accept_lufs_max': -12.0, 'spotify_lufs': -14.0},
+    'spectrum': {'dc_max': 0.001, 'rumble_below_hz': 20.0, 'rumble_rel_db': -30.0,
+                 'hum_prominence_db': 10.0, 'hum_min_harmonics': 2, 'hum_presence': 0.5,
+                 'hum_quiet_fraction': 0.10, 'res_min_hz': 150.0, 'res_max_hz': 16000.0,
+                 'res_prominence_db': 12.0, 'res_max_width_oct': 0.1667, 'res_min_seconds': 2.0,
+                 'res_presence': 0.6, 'res_max_findings': 5, 'res_many_count': 3,
+                 'cutoff_min_hz': 15000.0, 'cutoff_max_hz': 20000.0, 'cutoff_drop_db': 30.0,
+                 'cutoff_width_hz': 500.0, 'ultrasonic_hz': 20000.0, 'ultrasonic_rel_db': -40.0,
+                 'active_floor_dbfs': -60.0},
 }
 
 
