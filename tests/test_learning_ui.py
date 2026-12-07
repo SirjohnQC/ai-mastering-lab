@@ -520,3 +520,17 @@ def test_car_settings_change_reanalyzes_references(tmp_path, monkeypatch):
     page.refresh()
     assert calls == [6.0, 9.0]
     page.close()
+
+
+def test_needs_review_song_is_not_called_unproduced(tmp_path):
+    write_library(tmp_path, targets=[str(tmp_path / 'missing_ref.mp3')])
+    track, h = write_album(tmp_path)
+    project = json.loads((tmp_path / 'settings' / 'album_project.json').read_text(encoding='utf-8'))
+    project['tracks'][0]['status'] = 'needs_review'
+    (tmp_path / 'settings' / 'album_project.json').write_text(json.dumps(project), encoding='utf-8')
+    page = make_page(tmp_path)
+    block = page.blocks[track['path']]
+    assert page.next_step.action == 'run_check' and 'Produce the album' not in page.next_label.text()
+    assert block.badge.text() != 'not produced yet' and 'QC' in block.detail.text()
+    assert not block.rate_rows['earbuds'].isHidden() and page.run_check_button.isEnabled()
+    page.close()

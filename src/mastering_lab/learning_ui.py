@@ -17,8 +17,8 @@ from .learning_library import (_key, add_paths, analysis_settings_hash, analyze_
                                needs_analysis, remove_path, save_library, set_target)
 from .learning_player import CarPlayer, prepare_car_pair
 from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
-from .learning_state import (NextStep, check_for, load_state, next_step, ratings_for, save_state,
-                             set_rating, store_check)
+from .learning_state import (PRODUCED, NextStep, check_for, load_state, next_step, ratings_for,
+                             save_state, set_rating, store_check)
 from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
 from .ui_language import get_language
 
@@ -177,7 +177,7 @@ class _TrackBlock(QFrame):
         self.notes_label.setStyleSheet(f'color:{MUTED};font-size:11px')
 
     def update_view(self, lang, master_hash, verdict, ratings, pass_stars):
-        produced = self.track.get('status') == 'qc_pass'
+        produced = self.track.get('status') in PRODUCED
         self.header.setText(_t(lang, 'song', n=self.number, title=self.track.get('title', '')))
         if not produced or not master_hash:
             key, color = ('unproduced', ORANGE)
@@ -189,8 +189,10 @@ class _TrackBlock(QFrame):
         self.badge.setText(_t(lang, key if key in TEXT else 'incomplete'))
         self.badge.setStyleSheet(f'color:{color};font-weight:700')
         ready = produced and bool(master_hash)
-        self.detail.setVisible(not ready)
-        self.detail.setText(_t(lang, 'missing_master' if produced else 'unproduced_detail'))
+        review = ready and self.track.get('status') == 'needs_review'
+        self.detail.setVisible(not ready or review)
+        self.detail.setText(_t(lang, 'needs_review_detail' if review else
+                               'missing_master' if produced else 'unproduced_detail'))
         for widget in (*self.rate_rows.values(), self.car_frame, self.mono_label, self.notes_label):
             widget.setVisible(ready)
         for system in ('headphones', 'earbuds'):
@@ -425,7 +427,7 @@ class LearningPage(QWidget):
         self.hashes = {}
         for track in self.project.get('tracks', []):
             master = (track.get('result') or {}).get('file')
-            if track.get('status') != 'qc_pass' or not master:
+            if track.get('status') not in PRODUCED or not master:
                 continue
             try:
                 signature = file_signature(master)
@@ -487,7 +489,7 @@ class LearningPage(QWidget):
             errors.append(self._message)
         self.error_label.setText('\n'.join(errors))
         self.error_label.setVisible(bool(errors))
-        has_rows = any(t.get('status') == 'qc_pass' for t in self.project.get('tracks', []))
+        has_rows = any(t.get('status') in PRODUCED for t in self.project.get('tracks', []))
         self.run_check_button.setEnabled(has_rows and self.checking is None)
         self.add_button.setEnabled(self._library_ok)
         self.remove_button.setEnabled(self._library_ok)
@@ -856,7 +858,7 @@ class LearningPage(QWidget):
     def _run_check(self):
         if self._closed or self._check_worker is not None:
             return
-        rows = [t for t in self.project.get('tracks', []) if t.get('status') == 'qc_pass']
+        rows = [t for t in self.project.get('tracks', []) if t.get('status') in PRODUCED]
         if not rows:
             return
         ratings = {t['path']: ratings_for(self.state, t['path'], self.hashes.get(t['path'], ''))

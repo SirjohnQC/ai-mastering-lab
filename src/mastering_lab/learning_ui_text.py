@@ -42,6 +42,10 @@ TEXT = {
     'unproduced': ('pas encore produite', 'not produced yet'),
     'unproduced_detail': ('Produis l’album sur l’onglet ALBUM, puis reviens ici.',
                           'Produce the album on the ALBUM tab, then come back here.'),
+    'needs_review_detail': ('Le contrôle qualité (QC) de ce master demande une vérification : regarde-le sur '
+                            'l’onglet ALBUM. Tu peux quand même l’écouter, le vérifier et le noter ici.',
+                            'This master’s quality check (QC) needs a review: look at it on the ALBUM tab. '
+                            'You can still listen to it, check it and rate it here.'),
     'missing_master': ('Le master est introuvable : produis cette chanson à nouveau sur l’onglet ALBUM.',
                        'The master file is missing: produce this song again on the ALBUM tab.'),
     'headphones': ('Casque', 'Headphones'),

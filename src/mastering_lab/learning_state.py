@@ -13,6 +13,9 @@ from pathlib import Path
 from .learning_check import REASON_TEXT, _NON_FAILING
 
 SYSTEMS = ('headphones', 'earbuds')
+# Statuses of an album song with a rendered master. 'needs_review' masters failed the album QC
+# but exist: they are checked and rated like the others, and their QC review is its own step.
+PRODUCED = ('qc_pass', 'needs_review')
 
 NextStep = namedtuple('NextStep', 'code fr en action track')
 
@@ -126,7 +129,7 @@ def next_step(library: dict, project: dict, state: dict, *,
                      'tick_targets')
 
     tracks = project.get('tracks', [])
-    if not tracks or any(t.get('status') != 'qc_pass' for t in tracks):
+    if not tracks or any(t.get('status') not in PRODUCED for t in tracks):
         return _step('go_album',
                      'Produis d’abord l’album : va sur l’onglet ALBUM.',
                      'Produce the album first.', 'go_album')
@@ -195,6 +198,13 @@ def next_step(library: dict, project: dict, state: dict, *,
                      f'« {t["title"]} » n’est pas encore prête : {why_fr} {later_fr}',
                      f'“{t["title"]}” is not there yet: {why_en} {later_en}',
                      'hear_car' if car_failed else 'go_album', t['path'])
+
+    for n, t in enumerate(tracks, 1):
+        if t.get('status') == 'needs_review':
+            return _step('needs_review',
+                         f'Vérifie le contrôle qualité de la chanson {n} (« {t["title"]} ») sur l’onglet ALBUM : son master ne l’a pas passé.',
+                         f'Review the QC of Song {n} (“{t["title"]}”) on the ALBUM tab: its master did not pass it.',
+                         'go_album', t['path'])
 
     n = len(tracks)
     return _step('done',

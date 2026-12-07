@@ -177,3 +177,19 @@ def test_out_of_date_fingerprint_asks_run_check():
     assert (step.code, step.action, step.track) == ('run_check', 'run_check', 'A')
     assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes={'A': 'hA'},
                      fingerprint='f1').code == 'done'
+
+
+def test_needs_review_master_counts_as_produced_and_gets_its_own_step():
+    rows = (_row('A'), _row('B', status='needs_review', title='Song B'))
+    hashes = {'A': 'hA', 'B': 'hB'}
+    step = next_step(_lib(), _proj(*rows), _state(), analyzing=None, hashes=hashes)
+    assert (step.code, step.track) == ('run_check', 'A')  # not "Produce the album first"
+    s = _state()
+    for p in ('A', 'B'):
+        _rated(s, p, 'h' + p); store_check(s, p, _verdict('h' + p))
+    step = next_step(_lib(), _proj(*rows), s, analyzing=None, hashes=hashes)
+    assert (step.code, step.action, step.track) == ('needs_review', 'go_album', 'B')
+    assert 'Song 2' in step.en and 'QC' in step.en and 'chanson 2' in step.fr and step.fr != step.en
+    # a needs_review song whose master is gone is produced again, like any other
+    step = next_step(_lib(), _proj(*rows), s, analyzing=None, hashes={'A': 'hA'})
+    assert (step.code, step.track) == ('reproduce', 'B')
