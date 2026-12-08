@@ -1,0 +1,174 @@
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+from urllib.error import URLError
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from mastering_lab import premaster_hermes as ph
+from mastering_lab.premaster_rules import candidates_for, open_questions
+from mastering_lab.premaster_roles import role_of
+
+FIX = json.loads((Path(__file__).parent / 'fixtures' / 'premaster_sunrise_measure.json').read_text())['stems']
+
+
+def measure(name, **over):
+    m = copy.deepcopy(FIX[name])
+    m['bands_rel'] = {float(k): v for k, v in m['bands_rel'].items()}
+    m['quiet_floor_rel'] = {float(k): v for k, v in m['quiet_floor_rel'].items()}
+    m.update(over)
+    return m
+
+
+def build(names, **over):
+    cands, measures = [], {}
+    for n in names:
+        m = measure(n, **over.get(n, {}))
+        measures[n] = m
+        cands += candidates_for(n, role_of({'file': m['file']}), m, {})
+    return cands, measures
+
+
+def good_answer(cands, questions, strength=0.5):
+    return {'decisions': {c['id']: {'apply': True, 'strength': strength, 'reason': 'ok'} for c in cands},
+            'answers': {q['id']: q['choices'][0] for q in questions}}
+
+
+class HermesTest(unittest.TestCase):
+    def setUp(self):
+        self.names = ['0 Lead Vocals']
+        self.cands, self.measures = build(self.names)
+        self.qs = open_questions(self.cands)
+
+    def test_strengths(self):
+        self.assertEqual(ph.STRENGTHS, (0.25, 0.5, 0.75, 1.0))
+
+    def test_valid_accepted(self):
+        a = good_answer(self.cands, self.qs)
+        dec, rep = ph.decide(self.cands, self.qs, self.measures, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'hermes')
+        self.assertEqual(rep['model'], 'hermes3:8b')
+        self.assertEqual(set(dec), {c['id'] for c in self.cands})
+        self.assertEqual(dec[self.cands[0]['id']]['strength'], 0.5)
+
+    def test_missing_id_fallback(self):
+        a = good_answer(self.cands, self.qs)
+        gone = self.cands[1]['id']
+        del a['decisions'][gone]
+        dec, rep = ph.decide(self.cands, self.qs, self.measures, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'fallback')
+        self.assertIn(gone, rep['reason'])
+        self.assertEqual(set(dec), {c['id'] for c in self.cands})
+
+    def test_extra_id_fallback(self):
+        a = good_answer(self.cands, self.qs)
+        a['decisions']['nope:x:1'] = {'apply': True, 'strength': 1.0, 'reason': 'x'}
+        _, rep = ph.decide(self.cands, self.qs, self.measures, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'fallback')
+        self.assertIn('nope:x:1', rep['reason'])
+
+    def test_bad_strength_fallback_not_clamped(self):
+        a = good_answer(self.cands, self.qs, strength=0.6)
+        dec, rep = ph.decide(self.cands, self.qs, self.measures, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'fallback')
+        self.assertTrue(all(d['strength'] == 1.0 for d in dec.values()))
+
+    def test_bool_strength_and_empty_reason_and_extra_root(self):
+        for mut in (lambda a: a['decisions'][self.cands[0]['id']].update(strength=True),
+                    lambda a: a['decisions'][self.cands[0]['id']].update(reason='  '),
+                    lambda a: a['decisions'][self.cands[0]['id']].update(apply='yes'),
+                    lambda a: a.update(extra=1)):
+            a = good_answer(self.cands, self.qs)
+            mut(a)
+            with self.assertRaises(ValueError):
+                ph.validate(a, self.cands, self.qs)
+
+    def test_bad_choice(self):
+        a = good_answer(self.cands, self.qs)
+        a['answers'][self.qs[0]['id']] = 'maybe'
+        with self.assertRaises(ValueError):
+            ph.validate(a, self.cands, self.qs)
+
+    def test_url_error_reason(self):
+        def boom(p):
+            raise URLError('refused')
+        _, rep = ph.decide(self.cands, self.qs, self.measures, ask=boom)
+        self.assertEqual(rep['mode'], 'fallback')
+        self.assertTrue(rep['reason'].startswith('URLError: '))
+
+    def test_disabled(self):
+        calls = []
+        _, rep = ph.decide(self.cands, self.qs, self.measures, ask=lambda p: calls.append(p), enabled=False)
+        self.assertEqual(rep, {'mode': 'fallback', 'reason': 'Hermes off'})
+        self.assertEqual(calls, [])
+
+    def test_non_loopback_raises_before_request(self):
+        with self.assertRaises(ValueError):
+            ph.request({}, endpoint='http://example.com:11434')
+        with self.assertRaises(ValueError):
+            ph.request({}, endpoint='https://127.0.0.1:11434')
+
+    def test_fallback_defaults_and_why(self):
+        dec, rep = ph.decide(self.cands, self.qs, self.measures, enabled=False)
+        for c in self.cands:
+            d = dec[c['id']]
+            self.assertTrue(d['apply'])
+            self.assertEqual(d['strength'], 1.0)
+            self.assertIn(d['reason'], (c['why_en'], c['why_fr']))
+
+    def test_payload_compact(self):
+        seen = []
+        a = good_answer(self.cands, self.qs)
+        ph.decide(self.cands, self.qs, self.measures, ask=lambda p: seen.append(p) or a)
+        p = seen[0]
+        s = p['stems'][self.names[0]]
+        self.assertEqual(s['role'], 'lead_vocal')
+        self.assertLessEqual(len(s['measures']), 6)
+        self.assertEqual(set(s['candidates'][0]), {'id', 'action', 'summary', 'default'})
+        self.assertEqual(p['questions'][0]['id'], self.qs[0]['id'])
+
+
+class FoldTest(unittest.TestCase):
+    def test_fx_other_fallback_mute_vs_minus6(self):
+        cands, ms = build(['0 Lead Vocals'])
+        # synthesize two fx_other stems from a loud/quiet pair
+        loud = [dict(c) for c in cands[:1]]
+        for name, peak, role_params in (('fx quiet', -60.0, {'mute': True}), ('fx loud', -10.0, {'gain_db': -6})):
+            c = {'id': f'{name}:level:1', 'stem': name, 'role': 'fx_other', 'code': 'premaster_level',
+                 'action': 'level', 'plugin': 'p', 'params': {}, 'evidence': {}, 'severity': 'info',
+                 'default': True, 'strength_range': [1, 1], 'family': 'level',
+                 'why_en': 'w', 'why_fr': 'w'}
+            qs = open_questions([c])
+            dec, rep = ph.decide([c], qs, {name: {'peak_dbfs': peak}}, enabled=False)
+            self.assertEqual(dec[c['id']]['params'], role_params)
+
+    def test_hermes_answers_fold_and_win(self):
+        names = ['0 Lead Vocals', '3 Bass']
+        over = {'0 Lead Vocals': {'stereo_corr': 0.99}}
+        cands, ms = build(names, **over)
+        qs = open_questions(cands)
+        kinds = {c['id']: c['action'] for c in cands if any(q['id'] == c['id'] for q in qs)}
+        self.assertIn('width', kinds.values())
+        a = good_answer(cands, qs)
+        for q in qs:
+            a['answers'][q['id']] = 'no'
+        dec, rep = ph.decide(cands, qs, ms, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'hermes')
+        for cid, act in kinds.items():
+            self.assertFalse(dec[cid]['apply'])
+
+    def test_fx_level_answers(self):
+        c = {'id': 'fx:level:1', 'stem': 'fx', 'role': 'fx_other', 'code': 'premaster_level',
+             'action': 'level', 'plugin': 'p', 'params': {'gain_db': -6}, 'evidence': {}, 'severity': 'info',
+             'default': True, 'strength_range': [1, 1], 'family': 'level', 'why_en': 'w', 'why_fr': 'w'}
+        qs = open_questions([c])
+        for ans, want in (('mute', {'mute': True}), ('-6', {'gain_db': -6}), ('-12', {'gain_db': -12})):
+            a = {'decisions': {c['id']: {'apply': False, 'strength': 1.0, 'reason': 'r'}},
+                 'answers': {c['id']: ans}}
+            dec, _ = ph.decide([c], qs, {'fx': {'peak_dbfs': -3}}, ask=lambda p: a)
+            self.assertEqual(dec[c['id']]['params'], want)
+            self.assertTrue(dec[c['id']]['apply'])
+
+
+if __name__ == '__main__':
+    unittest.main()
