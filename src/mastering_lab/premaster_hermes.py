@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import time
 from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -147,14 +148,18 @@ def _fallback(candidates, questions, measures, reason=None):
 _CONN = (URLError, ConnectionError, TimeoutError)
 
 
-def decide(candidates, questions, measures, *, ask=None, enabled=True, model='hermes3:8b'):
+def decide(candidates, questions, measures, *, ask=None, enabled=True, model='hermes3:8b',
+           deadline_s=90):
     """Return (decisions, report). Asks Hermes once per stem; never raises.
 
     An invalid answer sends only that stem to rule defaults. A connection error
     stops further requests and every remaining stem falls back.
     """
     stems = {}
+    start = time.monotonic()
     try:
+        if not candidates:
+            return {}, {'mode': 'fallback', 'reason': 'no candidates', 'fallback_stems': {}}
         for c in candidates:
             stems.setdefault(c['stem'], []).append(c)
         qids = {}
@@ -164,11 +169,16 @@ def decide(candidates, questions, measures, *, ask=None, enabled=True, model='he
         down = None if enabled else 'Hermes off'
         for stem, cs in stems.items():
             qs = [qids[c['id']] for c in cs if c['id'] in qids]
+            remaining = deadline_s - (time.monotonic() - start)
             if down:
                 bad[stem] = down
+            elif remaining <= 0:
+                bad[stem] = 'time budget'
             else:
                 try:
-                    raw = (ask or (lambda p: request(p, model=model)))(_payload(stem, cs, qs, measures))
+                    payload = _payload(stem, cs, qs, measures)
+                    raw = ask(payload) if ask else request(payload, model=model,
+                                                           timeout=min(60, remaining))
                     checked = validate(raw, cs, qs)
                     d = copy.deepcopy(checked['decisions'])
                     _fold(d, checked['answers'], cs)

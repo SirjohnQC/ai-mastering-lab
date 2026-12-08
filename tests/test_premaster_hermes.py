@@ -2,6 +2,7 @@ import copy
 import json
 import sys
 import unittest
+from unittest import mock
 from pathlib import Path
 from urllib.error import URLError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
@@ -142,9 +143,6 @@ class HermesTest(unittest.TestCase):
 
 class FoldTest(unittest.TestCase):
     def test_fx_other_fallback_mute_vs_minus6(self):
-        cands, ms = build(['0 Lead Vocals'])
-        # synthesize two fx_other stems from a loud/quiet pair
-        loud = [dict(c) for c in cands[:1]]
         for name, peak, role_params in (('fx quiet', -60.0, {'mute': True}), ('fx loud', -10.0, {'gain_db': -6})):
             c = {'id': f'{name}:level:1', 'stem': name, 'role': 'fx_other', 'code': 'premaster_level',
                  'action': 'level', 'plugin': 'p', 'params': {}, 'evidence': {}, 'severity': 'info',
@@ -239,6 +237,111 @@ class PerStemTest(unittest.TestCase):
         self.assertTrue(rep['reason'].startswith('URLError: '))
         self.assertEqual(set(rep['fallback_stems']), set(self.names))
         self.assertEqual(set(dec), {c['id'] for c in self.cands})
+
+
+class _Resp:
+    def __init__(self, content):
+        self.body = json.dumps({'message': {'content': content}}).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self, n=-1):
+        return self.body
+
+
+class RequestTest(unittest.TestCase):
+    def test_request_shape(self):
+        with mock.patch.object(ph, 'urlopen', return_value=_Resp('{"decisions": {}, "answers": {}}')) as uo:
+            out = ph.request({'required_ids': ['a']}, timeout=7)
+        self.assertEqual(out, {'decisions': {}, 'answers': {}})
+        req = uo.call_args[0][0]
+        self.assertEqual(req.full_url, 'http://127.0.0.1:11434/api/chat')
+        self.assertEqual(uo.call_args[1]['timeout'], 7)
+        body = json.loads(req.data)
+        self.assertEqual(body['format'], 'json')
+        self.assertEqual(body['options']['temperature'], 0)
+        self.assertEqual(body['model'], 'hermes3:8b')
+        self.assertIn('EVERY one of these ids', body['messages'][1]['content'])
+
+    def test_empty_content_raises(self):
+        with mock.patch.object(ph, 'urlopen', return_value=_Resp('  ')):
+            with self.assertRaises(ValueError):
+                ph.request({})
+
+    def test_guard_before_urlopen(self):
+        for ep in ('http://0.0.0.0:11434', 'http://127.0.0.2:11434', 'http://example.com', 'https://localhost'):
+            with mock.patch.object(ph, 'urlopen') as uo:
+                with self.assertRaises(ValueError):
+                    ph.request({}, endpoint=ep)
+                uo.assert_not_called()
+
+    def test_loopback_accepted(self):
+        for ep in ('http://localhost:11434', 'http://[::1]:11434'):
+            with mock.patch.object(ph, 'urlopen', return_value=_Resp('{}')) as uo:
+                self.assertEqual(ph.request({}, endpoint=ep), {})
+                uo.assert_called_once()
+
+
+class BudgetTest(unittest.TestCase):
+    def test_deadline_sends_rest_to_fallback(self):
+        names = ['0 Lead Vocals', '2 Drums', '3 Bass']
+        cands, ms = build(names)
+        qs = open_questions(cands)
+        clock = [0.0]
+        calls = []
+
+        def ask(p):
+            calls.append(p)
+            clock[0] += 50.0
+            ids = set(p['required_ids'])
+            return good_answer([c for c in cands if c['id'] in ids], [q for q in qs if q['id'] in ids])
+        with mock.patch.object(ph.time, 'monotonic', side_effect=lambda: clock[0]):
+            dec, rep = ph.decide(cands, qs, ms, ask=ask, deadline_s=90)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(rep['mode'], 'partial')
+        self.assertEqual(rep['fallback_stems'], {'3 Bass': 'time budget'})
+        self.assertEqual(set(dec), {c['id'] for c in cands})
+
+    def test_request_timeout_capped_by_remaining(self):
+        cands, ms = build(['0 Lead Vocals'])
+        qs = open_questions(cands)
+        clock = [0.0]
+
+        def fake_request(p, *, model, timeout):
+            self.assertEqual(timeout, 60)
+            raise ValueError('stop')
+        with mock.patch.object(ph.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(ph, 'request', side_effect=fake_request):
+            ph.decide(cands, qs, ms)
+        seen = []
+        clock[0] = 0.0
+
+        def fake2(p, *, model, timeout):
+            seen.append(timeout)
+            raise ValueError('stop')
+        with mock.patch.object(ph.time, 'monotonic', side_effect=lambda: clock[0]), \
+                mock.patch.object(ph, 'request', side_effect=fake2):
+            ph.decide(cands, qs, ms, deadline_s=20)
+        self.assertEqual(seen, [20])
+
+    def test_no_candidates(self):
+        dec, rep = ph.decide([], [], {})
+        self.assertEqual(dec, {})
+        self.assertEqual((rep['mode'], rep['reason']), ('fallback', 'no candidates'))
+
+    def test_yes_forces_apply(self):
+        c = {'id': 'v:width:1', 'stem': 'v', 'role': 'lead_vocal', 'code': 'premaster_width',
+             'action': 'width', 'plugin': 'p', 'params': {'blend': 0.18}, 'evidence': {}, 'severity': 'info',
+             'default': True, 'strength_range': [0, 0.18], 'family': 'width', 'why_en': 'w', 'why_fr': 'w'}
+        qs = open_questions([c])
+        a = {'decisions': {c['id']: {'apply': False, 'strength': 0.5, 'reason': 'r'}},
+             'answers': {c['id']: 'yes'}}
+        dec, _ = ph.decide([c], qs, {}, ask=lambda p: a)
+        self.assertTrue(dec[c['id']]['apply'])
 
 
 if __name__ == '__main__':
