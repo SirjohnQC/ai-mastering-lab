@@ -223,3 +223,22 @@ def test_next_bar_skip_skips_the_vocal_check(tmp_path, qapp):
     assert vocal_skipped(load_state(tmp_path), track['path'])
     assert page.next_step.code != 'print_failed'
     page.close()
+
+
+def test_report_regenerates_after_hash_goes_a_b_a(tmp_path, qapp):
+    import numpy as np
+    import soundfile as sf
+    track, h_a, reports = setup(tmp_path)
+    master = track['result']['file']
+    page = page_for(tmp_path, reports)
+    assert reports.calls == 1
+    original = open(master, 'rb').read()
+    sf.write(master, np.zeros((2205, 2), dtype=np.float32) + 0.02, 22050)  # B
+    page.refresh()
+    assert reports.calls == 2
+    open(master, 'wb').write(original)  # back to A
+    page.refresh()
+    assert reports.calls == 3
+    assert page.next_step.code != 'release_checking'
+    assert page._report(track['path']) is not None
+    page.close()

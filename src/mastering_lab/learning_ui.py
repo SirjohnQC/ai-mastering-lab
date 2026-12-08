@@ -577,6 +577,7 @@ class LearningPage(QWidget):
         self._compute_hashes()
         self._update()
         self._start_analysis()
+        self._report_tried.clear()  # only the automatic rerun after a worker is loop-guarded
         self._start_reports()
 
     def _compute_hashes(self):
@@ -1165,6 +1166,7 @@ class LearningPage(QWidget):
         if self._closed:
             return
         self._update(library=False)
+        self._report_tried.clear()
         self._start_reports()
 
     def shutdown(self):
