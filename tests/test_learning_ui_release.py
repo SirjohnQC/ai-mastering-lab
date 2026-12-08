@@ -242,3 +242,26 @@ def test_report_regenerates_after_hash_goes_a_b_a(tmp_path, qapp):
     assert page.next_step.code != 'release_checking'
     assert page._report(track['path']) is not None
     page.close()
+
+
+def test_failed_release_check_is_retried_by_check_again(tmp_path, qapp):
+    track, h, reports = setup(tmp_path, error='no ffmpeg')
+    page = page_for(tmp_path, reports)
+    assert page.next_step.action == 'check_again' and reports.calls == 1
+    assert 'Check again' in page.next_button.text()
+    saved = json.loads((tmp_path / 'settings' / 'learning_state.json').read_text(encoding='utf-8'))
+    assert not saved['release']  # a failed check is never stored on disk
+    reports.error = None  # the transient failure is gone
+    page.next_button.click()
+    assert reports.calls == 2
+    assert page.next_step.code == 'done'
+    page.close()
+
+
+def test_failed_release_check_retries_after_restart(tmp_path, qapp):
+    track, h, reports = setup(tmp_path, error='no ffmpeg')
+    page_for(tmp_path, reports).close()
+    reports.error = None
+    page = page_for(tmp_path, reports)
+    assert reports.calls == 2 and page.next_step.code == 'done'
+    page.close()

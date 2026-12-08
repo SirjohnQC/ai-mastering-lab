@@ -14,7 +14,7 @@ Release: true peak ok <= -0.95 dBTP; warn between -0.95 and -0.5; block above -0
 
 Spectrum: DC offset max 0.001; rumble below 20 Hz, relative -30 dB; hum prominence 10 dB with 2 harmonics minimum; resonances 150 Hz-16 kHz, prominence 12 dB, width <= 1/6 octave, at least 2 s, up to 5 findings (3 or more = "many"); lowpass cutoff search 15-20 kHz with 30 dB drop; ultrasonic above 20 kHz at -40 dB; active floor -60 dBFS.
 
-Known limits: rumble measured -29.9 dB against the -30 dB limit on other real files, so borderline rumble warnings are possible. Hum detection works at about -30 dBFS and louder.
+Known limits: rumble measured -29.9 dB against the -30 dB limit on other real files, so borderline rumble warnings are possible. Hum detection works at about -30 dBFS and louder. The warn paths (rumble, hum, resonance) were not exercised on the 4 real masters; they are covered by synthetic tests only.
 
 ## Where state lives
 - `settings/learning_state.json`: ratings, checks, `release` (cached report per track path, keyed by master sha256 and a hash of the settings the report depends on), `vocal_skipped`, `spectrum_seen`. Separate from `settings/album_project.json` so the ALBUM page cannot overwrite it.
@@ -41,7 +41,7 @@ Output for every song (true peak -1.49 / -1.50 / -1.50 / -1.49 dBTP):
 ✅ The format fits: stereo 24-bit WAV, 48000 Hz.
 ✅ No digital clipping.
 ✅ True peak is under the limit (-1.49 dBTP).
-ⓘ Spotify will turn it up about 0.0 dB (limited by peak).
+ⓘ Spotify will play it at about the same level. Nothing to do.
 Meets DistroKid and Spotify audio requirements. Metadata, artwork and rights are checked by DistroKid when you upload.
 ```
 

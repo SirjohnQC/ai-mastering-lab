@@ -94,16 +94,21 @@ def _format_row(f: dict) -> dict:
 
 def _loudness_row(lufs: float, tp: float, release: dict) -> dict:
     diff = release['spotify_lufs'] - lufs
-    if diff < 0:
-        down = f'{-diff:.1f}'
+    room = -1.0 - tp  # how far Spotify can turn it up before the peak gets too close to the limit
+    limited = diff > room
+    change = -diff if diff < 0 else max(0.0, min(diff, room))
+    if abs(change) < 0.05:
         return _row('loudness', 'note',
-                    f'Spotify baissera le niveau de {down} dB. Rien à faire.',
-                    f'Spotify will turn it down {down} dB. Nothing to do.')
-    up = max(0.0, min(diff, -1.0 - tp))
-    amount = f'{up:.1f}'
+                    'Spotify le jouera à peu près au même niveau. Rien à faire.',
+                    'Spotify will play it at about the same level. Nothing to do.')
+    amount = f'{abs(change):.1f}'
+    if diff < 0:
+        return _row('loudness', 'note',
+                    f'Spotify baissera le niveau de {amount} dB. Rien à faire.',
+                    f'Spotify will turn it down {amount} dB. Nothing to do.')
     return _row('loudness', 'note',
-                f'Spotify montera le niveau d’environ {amount} dB (limité par le pic).',
-                f'Spotify will turn it up about {amount} dB (limited by peak).')
+                f'Spotify montera le niveau d’environ {amount} dB{" (limité par le pic)" if limited else ""}. Rien à faire.',
+                f'Spotify will turn it up about {amount} dB{" (limited by peak)" if limited else ""}. Nothing to do.')
 
 
 def evaluate(preflight: dict, release: dict) -> list[dict]:

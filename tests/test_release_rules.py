@@ -60,3 +60,16 @@ def test_new_sections_do_not_invalidate_verdicts():
     old = {k: v for k, v in DEFAULT_SETTINGS.items() if k not in ('release', 'spectrum')}
     new = copy.deepcopy(DEFAULT_SETTINGS); new['release']['tp_block_dbtp'] = -0.3
     assert check_fingerprint(lib, old) == check_fingerprint(lib, new)
+
+
+def test_loudness_row_wording():
+    from mastering_lab.release_rules import _loudness_row, release_settings
+    rel = release_settings({})
+    same = _loudness_row(-14.0, -1.5, rel)
+    assert same['en'] == 'Spotify will play it at about the same level. Nothing to do.'
+    assert 'montera' not in same['fr'] and 'même niveau' in same['fr']
+    up = _loudness_row(-16.0, -3.0, rel)  # room for the full 2 dB
+    assert up['en'] == 'Spotify will turn it up about 2.0 dB. Nothing to do.'
+    limited = _loudness_row(-16.0, -1.5, rel)  # only 0.5 dB of room
+    assert limited['en'] == 'Spotify will turn it up about 0.5 dB (limited by peak). Nothing to do.'
+    assert _loudness_row(-12.7, -1.0, rel)['en'] == 'Spotify will turn it down 1.3 dB. Nothing to do.'

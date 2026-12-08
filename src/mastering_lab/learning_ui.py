@@ -25,7 +25,7 @@ from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
 from .plugin_suggest import load_installed
 from .release_report import (build_report, could_sound_better, report_for, report_key, store_report,
                              what_was_done)
-from .release_rules import format_rules
+from .release_rules import format_rules, release_settings
 from .ui_language import get_language
 
 GREEN, ORANGE, RED, MUTED, ACCENT = '#a6e2bd', '#f2bb8d', '#ff9f9f', '#b3b9c8', '#a99bff'
@@ -615,7 +615,7 @@ class LearningPage(QWidget):
                             TEXT['checking_step'][1].format(n=n, total=total), None, None)
         return next_step(self.library, self.project, self.state, analyzing=self.analyzing,
                          hashes=self.hashes, fingerprint=self._fingerprint(),
-                         report_key=report_key(self.settings))
+                         report_key=report_key(self.settings), release=release_settings(self.settings))
 
     def _report(self, path):
         h = self.hashes.get(path)
@@ -624,12 +624,14 @@ class LearningPage(QWidget):
     def _statuses(self) -> dict:
         return {t['path']: song_status(t, self.hashes.get(t['path']), self._current_check(t['path']),
                                        report=self._report(t['path']),
-                                       vocal_skipped=vocal_skipped(self.state, t['path']))
+                                       vocal_skipped=vocal_skipped(self.state, t['path']),
+                                       release=release_settings(self.settings))
                 for t in self.project.get('tracks', [])}
 
     def _summary(self, statuses: dict) -> tuple[str, str]:
         return ready_summary(self.project, statuses,
-                             blocked_reasons(self.project, self.state, self.hashes, report_key(self.settings)))
+                             blocked_reasons(self.project, self.state, self.hashes, report_key(self.settings),
+                                             release_settings(self.settings)))
 
     # ---- rendering ----------------------------------------------------
     def _update(self, *, library=True, emit=True):
@@ -741,7 +743,8 @@ class LearningPage(QWidget):
             self._block_order = order
         self.no_tracks_label.setVisible(not tracks)
         pass_stars = self.settings['margins']['rating_pass']
-        blocked = blocked_reasons(self.project, self.state, self.hashes, report_key(self.settings))
+        blocked = blocked_reasons(self.project, self.state, self.hashes, report_key(self.settings),
+                                  release_settings(self.settings))
         for track in tracks:
             path = track['path']
             h = self.hashes.get(path, '')
@@ -936,12 +939,21 @@ class LearningPage(QWidget):
                           and self._car_loaded and self._car_loaded[0] == track)
             if not playing_it:  # [▶ Play] [★ rate]: start the song as-is, never pause it
                 self._car_click(track, 'plain')
+        elif action == 'check_again' and track:
+            self._check_again(track)
         elif action == 'print_failed' and track:
             self._retry_vocal(track)
         elif action == 'review_spectrum' and block:
             self.scroll.ensureWidgetVisible(block.spectrum_frame)
         elif action == 'hear_car' and block:
             self.scroll.ensureWidgetVisible(block.car_frame)
+
+    def _check_again(self, track_path):
+        """Drop the failed release check of this song and run it again."""
+        (self.state.get('release') or {}).pop(track_path, None)
+        self._report_tried = {k for k in self._report_tried if k[0] != track_path}
+        self._start_reports()
+        self._update(library=False)
 
     def _retry_vocal(self, track_path):
         self.reproduceRequested.emit(track_path)

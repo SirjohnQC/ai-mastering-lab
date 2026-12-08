@@ -3,6 +3,7 @@ from mastering_lab.learning_state import (
     mark_spectrum_seen, next_step, ready_summary, set_vocal_skipped, song_status, spectrum_seen,
     store_check, vocal_skipped)
 from mastering_lab.release_report import store_report
+from mastering_lab.release_rules import release_settings
 from tests.test_learning_state import _lib, _proj, _rated, _row, _state, _verdict
 
 H = {'A': 'hA'}
@@ -69,7 +70,8 @@ def test_release_blocked_loudness_and_other_rules():
     row = _row(); row['status'] = 'needs_review'; row['result'] = {'file': 'A.wav', 'output_lufs': -25.0,
                                                                     'output_true_peak_dbtp': -3.0}
     step, _ = _passing(_clean(), row=row)
-    assert step.code == 'release_blocked' and '-25.0 LUFS' in step.en and 'far from the target' in step.en
+    assert step.code == 'release_blocked' and '-25.0 LUFS' in step.en and 'raise the quietest groups' in step.en
+    assert step.action == 'go_album' and 'Produce it again on the ALBUM tab.' not in step.en
     step, _ = _passing(_clean(rules=[_rule('silent', 'block')]))
     assert step.en == 'Song 1: silent en Produce it again on the ALBUM tab.'
 
@@ -100,8 +102,39 @@ def test_spectrum_block_finding_blocks():
 
 def test_report_error_is_a_step():
     step, _ = _passing(_clean(error='FFmpeg missing'))
-    assert (step.code, step.action) == ('release_error', 'reproduce')
-    assert 'FFmpeg missing' in step.en and 'Produce it again on the ALBUM tab.' in step.en
+    assert (step.code, step.action) == ('release_error', 'check_again')
+    assert 'FFmpeg missing' in step.en and step.en.endswith('Check again.')
+    assert 'Produce it again' not in step.en and 'Vérifie à nouveau' in step.fr
+
+
+def test_not_measured_block_is_check_again():
+    step, _ = _passing(_clean(rules=[_rule('not_measured', 'block'), _rule('format', 'block')]))
+    assert (step.code, step.action) == ('release_blocked', 'check_again')
+    assert 'Check again.' in step.en
+
+
+def test_failed_reports_are_never_persisted(tmp_path):
+    from mastering_lab.learning_state import load_state, save_state
+    s = _state()
+    store_report(s, 'err', _clean(error='boom'))
+    store_report(s, 'nm', _clean(rules=[_rule('not_measured', 'block')]))
+    store_report(s, 'ok', _clean())
+    save_state(tmp_path, s)
+    assert set(load_state(tmp_path)['release']) == {'ok'}
+    assert 'err' in s['release']  # still in memory for this session
+
+
+def test_blocked_step_uses_user_release_thresholds():
+    row = _row(status='needs_review')
+    row['result'] = {'file': 'A.wav', 'output_lufs': -15.2, 'output_true_peak_dbtp': -3.0}
+    release = {**release_settings({}), 'accept_lufs_min': -14.5}
+    step, _ = _passing(_clean(), row=row)
+    assert step.code == 'done'
+    s = _state(); _rated(s); store_check(s, 'A', _verdict('hA')); store_report(s, 'A', _clean())
+    step = next_step(_lib(), _proj(row), s, analyzing=None, hashes=H, report_key=KEY, release=release)
+    assert step.code == 'release_blocked'
+    assert song_status(row, 'hA', _verdict('hA'), report=_clean(), release=release) == 'release_blocked'
+    assert 'loudness' in learning_state.blocked_reasons(_proj(row), s, H, KEY, release)['A'][1]
 
 
 def test_without_report_key_old_behaviour():
@@ -173,3 +206,10 @@ def test_apply_ratings_maps_legacy_reasons():
     from mastering_lab.learning_simulate import DEFAULT_SETTINGS
     out = apply_ratings(_v030_verdict('no_vocal_stem'), {'headphones': 5, 'earbuds': 5}, DEFAULT_SETTINGS)
     assert out['rows']['car']['reasons'] == ['instrumental'] and out['status'] == 'pass'
+
+
+def test_review_spectrum_text_names_only_the_picture_button():
+    rep = _clean(spectrum=[{'code': 'hum', 'severity': 'warn', 'fr': 'f', 'en': 'A hum.', 'suggestion': {'fr': 'x', 'en': 'a filter'}}])
+    step, _ = _passing(rep)
+    assert step.code == 'review_spectrum' and '▶' not in step.en and '▶' not in step.fr
+    assert 'Show the picture' in step.en

@@ -44,8 +44,8 @@ TEXT = {
                           'Produce the album on the ALBUM tab, then come back here.'),
     'release_title': ('Spotify & DistroKid', 'Spotify & DistroKid'),
     'release_checking': ('vérification en cours…', 'checking…'),
-    'release_error': ('Impossible de vérifier ce master ({error}). Produis-le à nouveau sur l’onglet ALBUM.',
-                      'Couldn’t check this master ({error}). Produce it again on the ALBUM tab.'),
+    'release_error': ('Impossible de vérifier ce master ({error}). Utilise « Vérifier à nouveau » dans l’étape suivante.',
+                      'Couldn’t check this master ({error}). Use “Check again” in the next step.'),
     'spectrum_title': ('Fréquences bizarres', 'Weird frequencies'),
     'spectrum_clean': ('✅ Aucune fréquence bizarre trouvée.', '✅ No weird frequencies found.'),
     'spectrum_picture': ('Voir l’image', 'Show the picture'),
@@ -122,6 +122,7 @@ ACTIONS = {
     'run_check': ('Lancer la vérification', 'Run check'),
     'play_rate': ('▶ Écouter et noter ↓', '▶ Play and rate ↓'),
     'print_failed': ('Réessayer', 'Try again'),
+    'check_again': ('Vérifier à nouveau', 'Check again'),
     'review_spectrum': ('Voir ↓', 'Show it ↓'),
     'hear_car': ('▶ Voir le résultat auto ↓', '▶ Show the car result ↓'),
 }

@@ -75,6 +75,11 @@ def report_for(state: dict, track_path: str, master_hash: str, key: str) -> dict
     return None
 
 
+def is_failed_report(report: dict) -> bool:
+    """True when the check could not run (error, or loudness/true peak not measured): no verdict on the master."""
+    return bool(report.get('error')) or any(r.get('code') == 'not_measured' for r in report.get('rules') or [])
+
+
 def store_report(state: dict, track_path: str, report: dict) -> None:
     state.setdefault('release', {})[track_path] = report
 
