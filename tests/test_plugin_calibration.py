@@ -148,6 +148,51 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(set(ident), {'path', 'size', 'mtime_ns', 'sha256_16'})
         self.assertEqual(ident['size'], 3)
 
+    def test_corrupt_cache_and_non_dict_entry(self):
+        f = self.root / pc.CALIBRATION_PATH; f.parent.mkdir(parents=True)
+        f.write_text('{not json')
+        self.assertIsNone(pc.status_for(self.root, 'FabFilter Pro-Q 4'))
+        f.write_text(json.dumps({'FabFilter Pro-Q 4': 'oops'}))
+        self.assertIsNone(pc.status_for(self.root, 'FabFilter Pro-Q 4'))
+        self.assertFalse(pc.ready(self.root, 'FabFilter Pro-Q 4'))
+        res = self.run_cal(FakeRunner())
+        self.assertEqual(res['FabFilter Pro-Q 4']['status'], 'ready')
+
+    def test_save_failure_does_not_abort(self):
+        other = pc.Recipe(plugin_name='Other', params={}, probe=lambda *a, **k: {},
+                          response=lambda *a, **k: {}, passes=lambda r: True)
+        op = self.root / 'Other.vst3'; op.write_bytes(b'o')
+        from unittest import mock
+        with mock.patch.object(pc.os, 'replace', side_effect=PermissionError('locked')):
+            res = pc.calibrate_all(self.root, [pc.PROQ4_RECIPE, other], runner=FakeRunner(),
+                                   host=self.host, plugin_paths={**self.paths, 'Other': str(op)})
+        self.assertEqual(set(res), {'FabFilter Pro-Q 4', 'Other'})
+        self.assertEqual(res['Other']['status'], 'ready')
+
+    def test_raising_progress(self):
+        def bad(*a): raise RuntimeError('ui gone')
+        res = self.run_cal(FakeRunner(), progress=bad)
+        self.assertEqual(res['FabFilter Pro-Q 4']['status'], 'ready')
+
+    def test_merge_preserves_other_writer(self):
+        inner = FakeRunner()
+        cache = self.root / pc.CALIBRATION_PATH
+        def runner(exe, cmd, **kw):
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({'Zed': {'status': 'ready'}}))
+            return inner(exe, cmd, **kw)
+        self.run_cal(runner)
+        data = json.loads(cache.read_text())
+        self.assertEqual(data['Zed'], {'status': 'ready'})
+        self.assertEqual(data['FabFilter Pro-Q 4']['status'], 'ready')
+
+    def test_concurrent_call_returns_immediately(self):
+        r = FakeRunner()
+        with pc._RUN_LOCK:
+            res = self.run_cal(r)
+        self.assertEqual(r.calls, [])
+        self.assertEqual(res, {})
+
 
 if __name__ == '__main__':
     unittest.main()

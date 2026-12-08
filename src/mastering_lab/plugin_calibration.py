@@ -9,7 +9,10 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
 import tempfile
+import threading
+import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +34,12 @@ class Recipe:
     response: Callable
     passes: Callable
     settings_for: Callable | None = None   # Task 6 fills it
+    # NOTE: calibrate_all calls probe(runner, host, plugin, workdir, inspect=<inspect dict>)
+    # (inspect passed as a keyword) so recipes need not run inspect again.
+
+
+_SAVE_LOCK = threading.Lock()
+_RUN_LOCK = threading.Lock()
 
 
 # ---- identity / cache -------------------------------------------------------
@@ -61,7 +70,7 @@ def _cache_file(root) -> Path:
 def _load(root) -> dict:
     try:
         data = json.loads(_cache_file(root).read_text(encoding='utf-8'))
-        return data if isinstance(data, dict) else {}
+        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
     except (OSError, ValueError):
         return {}
 
@@ -80,8 +89,23 @@ def _save(root, data: dict) -> None:
         raise
 
 
+def _save_entry(root, name: str, entry: dict) -> bool:
+    """Merge one plugin's entry into the on-disk cache; never raises."""
+    for attempt in range(3):
+        try:
+            with _SAVE_LOCK:
+                data = _load(root)
+                data[name] = entry
+                _save(root, data)
+            return True
+        except Exception:
+            if attempt < 2: time.sleep(0.05)
+    return False
+
+
 def status_for(root, plugin_name: str) -> dict | None:
-    return _load(root).get(plugin_name)
+    e = _load(root).get(plugin_name)
+    return e if isinstance(e, dict) else None
 
 
 def ready(root, plugin_name: str) -> bool:
@@ -198,7 +222,7 @@ def _calibrate_one(recipe: Recipe, path: str, root, runner, host, timeout_s) -> 
         entry['parameters'] = {name: proq4.index_of(plist, name) for name in recipe.params.values()}
         if recipe.plugin_name == PROQ4_RECIPE.plugin_name:
             entry['inspect'] = {'name': insp.get('name', ''), 'parameters': plist}
-        with tempfile.TemporaryDirectory(prefix='calibrate_') as wd:
+        with tempfile.TemporaryDirectory(prefix='calibrate_', ignore_cleanup_errors=True) as wd:
             maps = recipe.probe(timed, host, path, wd, inspect=insp)
             entry['maps'] = maps
             entry['response'] = recipe.response(timed, host, path, wd, maps)
@@ -207,34 +231,49 @@ def _calibrate_one(recipe: Recipe, path: str, root, runner, host, timeout_s) -> 
         else:
             entry['reason'] = 'Parameter readback did not match the expected mapping'
     except Exception as exc:  # timeouts, OS errors, host/JSON errors: never take the app down
-        name = type(exc).__name__
         entry['status'] = 'needs_attention'
         entry['reason'] = (f'timeout after {timeout_s}s (plugin hung or shows a dialog)'
-                           if 'Timeout' in name else f'{name}: {exc}')
+                           if isinstance(exc, subprocess.TimeoutExpired)
+                           else f'{type(exc).__name__}: {exc}')
     return entry
 
 
 def calibrate_all(root, recipes, *, plugin_paths=None, runner=run_host, host=None,
                   timeout_s=120, progress=None, stop=None) -> dict:
+    if not _RUN_LOCK.acquire(blocking=False):
+        return _load(root)   # another calibration is already running in this process
+    try:
+        return _calibrate_all(root, recipes, plugin_paths, runner, host, timeout_s, progress, stop)
+    finally:
+        _RUN_LOCK.release()
+
+
+def _calibrate_all(root, recipes, plugin_paths, runner, host, timeout_s, progress, stop) -> dict:
     host = str(Path(host).resolve()) if host else _default_host(root)
     cache = _load(root)
     results: dict = {}
     for recipe in recipes:
         if _stopped(stop): break
         name = recipe.plugin_name
-        path = (plugin_paths or {}).get(name) if plugin_paths is not None else _resolve_path(name)
-        if not path or not Path(path).exists():
-            entry = {'status': 'missing', 'identity': None, 'maps': None, 'response': None,
-                     'reason': f'{name} was not found on this computer'}
-        else:
-            old = cache.get(name)
-            try:
-                same = bool(old and old.get('status') == 'ready' and old.get('identity') == plugin_identity(path))
-            except OSError:
-                same = False
-            entry = old if same else _calibrate_one(recipe, path, root, runner, host, timeout_s)
+        try:
+            path = (plugin_paths or {}).get(name) if plugin_paths is not None else _resolve_path(name)
+            if not path or not Path(path).exists():
+                entry = {'status': 'missing', 'identity': None, 'maps': None, 'response': None,
+                         'reason': f'{name} was not found on this computer'}
+            else:
+                old = cache.get(name)
+                try:
+                    same = (isinstance(old, dict) and old.get('status') == 'ready'
+                            and old.get('identity') == plugin_identity(path))
+                except OSError:
+                    same = False
+                entry = old if same else _calibrate_one(recipe, path, root, runner, host, timeout_s)
+        except Exception as exc:
+            entry = {'status': 'needs_attention', 'identity': None, 'maps': None, 'response': None,
+                     'reason': f'{type(exc).__name__}: {exc}'}
         results[name] = entry
-        cache[name] = entry
-        _save(root, cache)
-        if progress: progress(name, entry['status'])
+        _save_entry(root, name, entry)
+        if progress:
+            try: progress(name, entry['status'])
+            except Exception: pass
     return results
