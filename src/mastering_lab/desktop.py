@@ -181,6 +181,7 @@ class MainWindow(QMainWindow):
         self.album.openLearning.connect(lambda: self.workspace.setCurrentWidget(self.learning))
         self.learning.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
         self.learning.statusChanged.connect(self._learning_status_changed)
+        self.learning.reproduceRequested.connect(self.album.request_reproduce)
         self.album.batchFinished.connect(self.learning.refresh)
         self.auto_studio.languageChanged.connect(self._language_changed)
         self.learning.refresh()  # constructor refresh ran before the signals were connected
@@ -591,7 +592,8 @@ class MainWindow(QMainWindow):
 
     def _learning_status_changed(self, payload):
         try:
-            self.album.set_learning_status(payload.get('tracks', {}), payload.get('next_step'))
+            self.album.set_learning_status(payload.get('tracks', {}), payload.get('next_step'),
+                                            payload.get('summary'))
         except Exception as exc:  # a badge must never take the window down
             self.statusBar().showMessage(self._learning_text('status_error').format(error=exc), 6000)
 

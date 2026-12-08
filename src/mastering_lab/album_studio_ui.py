@@ -1293,6 +1293,21 @@ class AlbumStudioPage(QWidget):
         self.export_review_btn.clicked.connect(self._review_export)
         self._last_export_folder = None
         bottom.insertWidget(2, self.export_masters_btn)
+        self.ready_summary = QWidget()
+        summary_row = QHBoxLayout(self.ready_summary)
+        summary_row.setContentsMargins(0, 0, 0, 0)
+        self.ready_summary_label = QLabel()
+        self.ready_summary_label.setWordWrap(True)
+        self.ready_summary_label.setStyleSheet('color:#a6e2bd;background:transparent;font-size:12px')
+        summary_row.addWidget(self.ready_summary_label, 1)
+        self.ready_summary_link = QPushButton(self._album_text('Aller à LEARNING', 'Go to LEARNING'))
+        self.ready_summary_link.setFlat(True)
+        self.ready_summary_link.setCursor(Qt.PointingHandCursor)
+        self.ready_summary_link.setStyleSheet('color:#aaa3ff;text-decoration:underline;border:none')
+        self.ready_summary_link.clicked.connect(self.openLearning.emit)
+        summary_row.addWidget(self.ready_summary_link)
+        self.ready_summary.setVisible(False)
+        layout.addWidget(self.ready_summary)
         layout.addLayout(bottom)
         layout.addWidget(self.export_review_btn)
         # Release Check and Export Review are folded into Check & export
@@ -1333,20 +1348,24 @@ class AlbumStudioPage(QWidget):
         'unproduced': ('• Pas vérifié', '• Not checked'),
         'reproduce': ('• À produire à nouveau', '• Produce again'),
         'no_stems': ('• Pas de stems', '• No stems'),
-        'no_vocal_stem': ('• Pas de piste voix', '• No vocal stem'),
+        'ready': ('✅ Prête à envoyer', '✅ Ready to upload'),
+        'release_blocked': ('✖ Pas prête', '✖ Not ready'),
+        'print_failed': ('• Voix non vérifiée', '• Vocal check failed'),
+        'checking': ('• Vérification…', '• Checking…'),
         'no_verdict': ('• Pas de verdict', '• No verdict'),
         'incomplete': ('• Pas de verdict', '• No verdict'),
     }
     # LEARNING steps whose fix is on the ALBUM tab: hinted here even though their button says "Go to ALBUM".
-    LEARNING_ALBUM_FIXES = ('fix_mix', 'no_vocal_stem', 'needs_review')
+    LEARNING_ALBUM_FIXES = ('fix_mix', 'release_blocked')
 
     def _learning_badge_text(self, path):
         status = getattr(self, '_learning_tracks', {}).get(path)
         pair = self.LEARNING_BADGES.get(status)
         return self._album_text(*pair) if pair else ''
 
-    def set_learning_status(self, status, next_step):
-        """Show LEARNING verdict badges on song cards and a one-line next-step hint."""
+    def set_learning_status(self, status, next_step, summary=None):
+        """Show LEARNING verdict badges on song cards, a next-step hint and the ready summary."""
+        self._learning_summary = summary
         try:
             tracks = dict(status or {})
         except (TypeError, ValueError):
@@ -1379,10 +1398,35 @@ class AlbumStudioPage(QWidget):
         if not hasattr(self, 'learning_hint'):
             return
         self.learning_hint_link.setText(self._album_text('Aller à LEARNING', 'Go to LEARNING'))
+        self._update_ready_summary()
         if show:
             self.learning_hint_text.setText(
                 self._album_text('LEARNING : ', 'LEARNING: ') + text)
         self.learning_hint.setVisible(show)
+
+    def _update_ready_summary(self):
+        if not hasattr(self, 'ready_summary_label'):
+            return
+        summary = getattr(self, '_learning_summary', None)
+        text = ''
+        try:
+            fr, en = summary
+            text = self._album_text(fr, en)
+        except (TypeError, ValueError):
+            pass
+        self.ready_summary_label.setText(text)
+        self.ready_summary_link.setText(self._album_text('Aller à LEARNING', 'Go to LEARNING'))
+        self.ready_summary.setVisible(bool(text))
+
+    def request_reproduce(self, track_path):
+        """LEARNING "Try again": produce this song again, now if idle, else with the next batch."""
+        row = self._album_track_for_path(track_path)
+        if row is None:
+            return
+        row['force_reproduce'] = True
+        self._save()
+        if not self._busy():
+            self._run()
 
     @staticmethod
     def _album_text(french, english):
@@ -1396,7 +1440,12 @@ class AlbumStudioPage(QWidget):
         if status == 'qc_pass':
             return self._album_text('Master vérifié', 'Master verified'), '#a6e2bd'
         if status == 'needs_review':
-            return self._album_text('QC à vérifier', 'Review QC'), '#f2bb8d'
+            from .learning_simulate import load_settings
+            from .release_rules import qc_sort, release_settings
+            verdict, _reason = qc_sort(result, release_settings(load_settings(self.root)))
+            if verdict == 'accepted':
+                return self._album_text('Master accepté (note)', 'Master accepted (note)'), '#a6e2bd'
+            return self._album_text('Crêtes trop fortes', 'Peaks too high'), '#ff9f9f'
         if status == 'error':
             return self._album_text('Rendu en échec', 'Render failed'), '#ff9f9f'
         if result or track.get('error'):
@@ -2115,6 +2164,7 @@ class AlbumStudioPage(QWidget):
         row['status'] = status
         row['result'] = result
         row['error'] = error
+        row.pop('force_reproduce', None)
         self._save(); self._refresh()
 
     def _progress(self, completed, total, message):
@@ -2192,6 +2242,11 @@ class AlbumStudioPage(QWidget):
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
+    def _release_settings(self):
+        from .learning_simulate import load_settings
+        from .release_rules import release_settings
+        return release_settings(load_settings(self.root))
+
     def _check_release(self):
         if self._busy() or not self.project['tracks']:
             return
@@ -2200,7 +2255,8 @@ class AlbumStudioPage(QWidget):
 
         tracks = json.loads(json.dumps(self.project['tracks']))
         target = self.export_dir / 'album_release_check.json'
-        self._start_output_job(partial(check_album_release, tracks, target),
+        self._start_output_job(partial(check_album_release, tracks, target,
+                                       release=self._release_settings()),
                                self._album_text('Contrôle sortie', 'Release check'),
                                self._release_check_completed)
 
@@ -2249,7 +2305,8 @@ class AlbumStudioPage(QWidget):
 
         self._save_title()
         project = json.loads(json.dumps(self.project))
-        self._start_output_job(partial(export_album_masters, project, destination),
+        self._start_output_job(partial(export_album_masters, project, destination,
+                                       release=self._release_settings()),
                                self._album_text('Export album', 'Album export'),
                                self._album_export_completed)
 

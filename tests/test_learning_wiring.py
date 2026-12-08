@@ -188,7 +188,7 @@ def test_card_badge_names_the_real_state(window, monkeypatch, status, english):
         assert not any('Not rated' in t for t in texts)
 
 
-@pytest.mark.parametrize('code', ['fix_mix', 'no_vocal_stem', 'needs_review'])
+@pytest.mark.parametrize('code', ['fix_mix', 'release_blocked'])
 def test_hint_shown_for_album_side_fixes(window, code):
     page = window.album
     page.set_learning_status({}, NextStep(code, 'Corrige', 'Fix it', 'go_album', 'a.wav'))
