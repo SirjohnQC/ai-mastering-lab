@@ -21,7 +21,10 @@ SYSTEM = (
     'Never invent ids or choices. For every candidate return apply (true/false), strength (one of '
     '0.25, 0.5, 0.75, 1.0) and one short plain-language reason. Answer every question with one of its '
     'choices. Return ONLY one JSON object: {"decisions": {id: {"apply": bool, "strength": number, '
-    '"reason": str}}, "answers": {question_id: choice}}. No markdown.'
+    '"reason": str}}, "answers": {question_id: choice}}. No markdown. Answers are plain strings, never lists. '
+    'Exact shape example: {"decisions": {"A:low_cut:1": {"apply": true, "strength": 0.75, '
+    '"reason": "Removes rumble."}}, "answers": {"A:width:1": "yes", "B:level:1": "-6"}} '
+    '(write "yes", not ["yes"]).'
 )
 
 

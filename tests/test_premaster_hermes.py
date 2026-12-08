@@ -83,6 +83,16 @@ class HermesTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ph.validate(a, self.cands, self.qs)
 
+    def test_list_answer_rejected_not_coerced(self):
+        a = good_answer(self.cands, self.qs)
+        a['answers'][self.qs[0]['id']] = [self.qs[0]['choices'][0]]
+        with self.assertRaises(ValueError):
+            ph.validate(a, self.cands, self.qs)
+
+    def test_prompt_shows_plain_string_example(self):
+        self.assertIn('plain strings, never lists', ph.SYSTEM)
+        self.assertIn('"yes", not ["yes"]', ph.SYSTEM)
+
     def test_bad_choice(self):
         a = good_answer(self.cands, self.qs)
         a['answers'][self.qs[0]['id']] = 'maybe'
