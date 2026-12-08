@@ -396,6 +396,7 @@ class LearningPage(QWidget):
         self.root = Path(root)
         self.report_fn = report_fn or build_report
         self._report_worker = None
+        self._report_tried = set()  # (path, hash, key) already handed to a worker: never looped
         self._installed, self._installed_loaded = None, False
         self.threaded = threaded  # False runs workers synchronously (tests)
         self.lang = get_language()
@@ -1068,8 +1069,10 @@ class LearningPage(QWidget):
         for track in self.project.get('tracks', []):
             path, h = track['path'], self.hashes.get(track['path'])
             master = (track.get('result') or {}).get('file')
-            if h and master and Path(master).is_file() and report_for(self.state, path, h, key) is None:
+            if (h and master and Path(master).is_file() and (path, h, key) not in self._report_tried
+                    and report_for(self.state, path, h, key) is None):
                 rows.append((path, master, h))
+                self._report_tried.add((path, h, key))
         if not rows:
             return
         worker = ReleaseReportWorker(rows, self.report_fn, copy.deepcopy(self.settings),
@@ -1088,6 +1091,7 @@ class LearningPage(QWidget):
 
     def _on_reports_done(self):
         self._report_worker = None
+        self._start_reports()  # a master or setting changed while it ran: never leave a report missing
 
     def _on_analysis_progress(self, done, total):
         if self._closed:

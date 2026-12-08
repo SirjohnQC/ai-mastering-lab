@@ -186,3 +186,40 @@ def test_statuses_payload_has_summary(tmp_path, qapp):
     assert payload['tracks'][track['path']] == 'ready'
     assert payload['summary'][1].startswith('Ready to upload: 1 of 1')
     page.close()
+
+
+def test_report_queued_when_hash_changes_during_run(tmp_path, qapp):
+    track, h, reports = setup(tmp_path)
+    (tmp_path / 'settings' / 'learning_state.json').unlink()  # no report cached yet
+    state = load_state(tmp_path)
+    store_check(state, track['path'], verdict(h, (), 'pass', (5, 5), fp(tmp_path)))
+    save_state(tmp_path, state)
+    box = {}
+    hashes = []
+
+    def fn(master_path, master_hash, settings, cache_dir):
+        hashes.append(master_hash)
+        if len(hashes) == 1:  # the song is produced again while the first report is being made
+            import numpy as np
+            import soundfile as sf
+            sf.write(master_path, np.zeros((2205, 2), dtype=np.float32) + 0.02, 22050)
+            box['page'].refresh()
+        return clean_report(master_hash, reports.key)
+
+    box['page'] = page = LearningPage.__new__(LearningPage)  # the stub needs the page during __init__
+    LearningPage.__init__(page, tmp_path, threaded=False, report_fn=lambda *a: fn(*a))
+    assert len(hashes) == 2 and hashes[0] != hashes[1]
+    assert page._report(track['path']) is not None
+    page.close()
+
+
+def test_next_bar_skip_skips_the_vocal_check(tmp_path, qapp):
+    track, h, reports = setup(tmp_path, car_reasons=['print_failed'], rated=False,
+                              result_extra={'album_vocal_status': 'print_failed'})
+    page = page_for(tmp_path, reports)
+    assert page.next_step.code == 'print_failed'
+    assert page.skip_button.text() == 'Skip the vocal check for this song'
+    page.skip_button.click()
+    assert vocal_skipped(load_state(tmp_path), track['path'])
+    assert page.next_step.code != 'print_failed'
+    page.close()
