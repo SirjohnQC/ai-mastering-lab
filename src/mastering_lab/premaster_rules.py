@@ -5,7 +5,7 @@ import copy
 
 from .premaster_measure import band_threshold_db
 
-RULES_VERSION = 'premaster-rules-v1'
+RULES_VERSION = 'premaster-rules-v2'
 
 PRO_Q = 'FabFilter Pro-Q 4'
 SATURN = 'FabFilter Saturn 2'
@@ -122,6 +122,8 @@ class _Builder:
         self.add('saturation', SATURN, 'saturation', p, 'premaster_saturation', why_en, why_fr)
 
     def compress(self, threshold_rel_db, ratio, why_en, why_fr):
+        # threshold_rel_db is relative to premaster_standins.reference_level_db (active RMS),
+        # the spike's metric: lead vocal +2, bass +1 (approved by ear).
         self.add('compress', PRO_C, 'dynamics',
                  {'threshold_rel_db': threshold_rel_db, 'ratio': ratio}, 'premaster_compress',
                  why_en, why_fr)
@@ -170,7 +172,7 @@ def candidates_for(name: str, role: str, measure: dict, song: dict) -> list:
         b.add('expand', PRO_G, 'dynamics', {'threshold_rel_db': -20, 'depth_db': -6}, 'premaster_expand',
               'Turn the gaps between phrases down a little (breaths, bleed).',
               'On baisse un peu les silences entre les phrases (souffles, bleed).')
-        b.compress(-7, 2, 'Light 2:1 compression to even out the voice.',
+        b.compress(2, 2, 'Light 2:1 compression to even out the voice.',
                    'Compression legere 2:1 pour egaliser la voix.')
         b.saturation('tape', 0.6, 0.12, 'A little tape adds air without EQ boost above 8 kHz.',
                      'Un peu de bande ajoute de l\'air sans boost EQ au-dessus de 8 kHz.')
@@ -190,7 +192,7 @@ def candidates_for(name: str, role: str, measure: dict, song: dict) -> list:
         b.saturation('tube', 1.2, 0.5, 'Tube warmth on the low band only, for presence on small speakers.',
                      'Chaleur a lampes sur le bas seulement, pour la presence sur petits haut-parleurs.',
                      band='low', split_hz=200)
-        b.compress(-8, 2, 'Gentle 2:1 compression to steady the bass.',
+        b.compress(1, 2, 'Gentle 2:1 compression to steady the bass.',
                    'Compression douce 2:1 pour stabiliser la basse.')
     elif role == 'guitar':
         b.low_cut()

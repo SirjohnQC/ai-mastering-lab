@@ -262,7 +262,25 @@ def _expand_standin(y, sr, fixes):
 
 
 def _eq_slot_standin(y, sr, fixes):
-    return eq_standin(y, sr, fixes)
+    """Band by band: a band that raises is dropped (returned in `skipped`), the rest apply."""
+    skipped = {}
+    for f in fixes:
+        try:
+            z = eq_standin(y, sr, [f])
+            if not np.all(np.isfinite(z)):
+                raise ValueError('stand-in produced non-finite samples')
+            y = z
+        except Exception as exc:
+            skipped[f['id']] = f'{type(exc).__name__}: {exc}'
+    return y, skipped
+
+
+def _validate_eq(f, cal):
+    """Raise if this one EQ band can't be printed (missing/unsupported params)."""
+    eq_standin(np.zeros((64, 1)), 48000, [f])
+    inspect = (cal.get(PRO_Q) or {}).get('inspect')
+    if inspect and _ready(cal, PRO_Q):
+        proq4.band_changes(inspect, [f])
 
 
 # slot kind -> (label plugin, real plugin or None, real fn, stand-in fn, standin_for)
@@ -281,8 +299,12 @@ def _plan_slots(fixes, cal):
     """Chain order: level, Pro-Q 4 (cut, notch, de-harsh, tone), Pro-DS, expand, compress,
     saturation, width. All EQ bands of a stem share one Pro-Q 4 instance."""
     by_family = {fam: [f for f in fixes if FAMILY[f['action']] == fam] for fam in CHAIN_ORDER}
-    deess = [f for f in by_family['deharsh']
-             if _ready(cal, PRO_DS) and f.get('role') in VOCAL_ROLES and float(f['params']['hz']) >= PRODS_MIN_HZ]
+    def to_prods(f):
+        try:
+            return f.get('role') in VOCAL_ROLES and float(f['params']['hz']) >= PRODS_MIN_HZ
+        except (KeyError, TypeError, ValueError):
+            return False
+    deess = [f for f in by_family['deharsh'] if _ready(cal, PRO_DS) and to_prods(f)]
     eq = [f for fam in EQ_FAMILIES for f in by_family[fam] if not any(f is d for d in deess)]
     slots = [('level', [f]) for f in by_family['level']]
     if eq:
@@ -310,19 +332,29 @@ def _run_slot(ctx, kind, fixes, y):
             return out, [{**entry(f), 'real': True, 'readback': rb} for f, rb in zip(fixes, readbacks)], []
         except Exception as exc:
             why = f'{type(exc).__name__}: {exc}'
+    def failure(f, bad):
+        e = {'id': f['id'], 'reason': f'{why}; then stand-in: {bad}' if why else bad}
+        if why:
+            e['fallback_reason'] = why          # a real render was tried: not cached (render_all)
+        return e
+
+    skipped = {}
     try:
-        out = np.asarray(standin(y, ctx.sr, fixes), dtype='float64')
+        out = standin(y, ctx.sr, fixes)
+        if isinstance(out, tuple):
+            out, skipped = out
+        out = np.asarray(out, dtype='float64')
         bad = None if np.all(np.isfinite(out)) else 'stand-in produced non-finite samples'
     except Exception as exc:
         out, bad = None, f'{type(exc).__name__}: {exc}'
     if bad:
-        reason = f'{why}; then stand-in: {bad}' if why else bad
-        return y, [], [{'id': f['id'], 'reason': reason} for f in fixes]
+        return y, [], [failure(f, bad) for f in fixes]
     _same_shape(out, y, f'stand-in for {label}')          # fail closed: raises for the stem
     extra = {'standin_for': standin_for} if standin_for else {}
     if why:
         extra['fallback_reason'] = why
-    return out, [{**entry(f), 'real': False, **extra} for f in fixes], []
+    return (out, [{**entry(f), 'real': False, **extra} for f in fixes if f['id'] not in skipped],
+            [failure(f, skipped[f['id']]) for f in fixes if f['id'] in skipped])
 
 
 def render_stem(source, out, fixes, *, root, runner=run_host, host=None, calibration=None) -> dict:
@@ -350,6 +382,8 @@ def render_stem(source, out, fixes, *, root, runner=run_host, host=None, calibra
                 if ref <= NO_ACTIVE_DB:
                     raise ValueError('stem never rises above -40 dBFS; no level to set a threshold from')
                 p['threshold_db'] = min(max(ref + float(p['threshold_rel_db']), THRESHOLD_MIN_DB), 0.0)
+            if FAMILY[f['action']] in EQ_FAMILIES:
+                _validate_eq(f, cal)
             ready_fixes.append(f)
         except Exception as exc:
             failed.append({'id': f.get('id'), 'reason': f'{type(exc).__name__}: {exc}'})
@@ -448,10 +482,13 @@ def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration
             res = render_stem(src, out, fixes, root=root, calibration=cal, **kw)
         except Exception as exc:
             return _untouched(src, f'{type(exc).__name__}: {exc}', fixes)
-        try:
-            _write_sidecar(out, res)
-        except Exception:
-            pass        # no sidecar: the print is simply rendered again next time
+        # A real plugin that failed this time (timeout, crash, licence dialog) may work next
+        # time: no sidecar, so the next run renders again. Stand-ins by design stay cached.
+        if not any('fallback_reason' in e for e in res['applied'] + res['failed']):
+            try:
+                _write_sidecar(out, res)
+            except Exception:
+                pass    # no sidecar: the print is simply rendered again next time
         return {**res, 'cached': False}
 
     if jobs:

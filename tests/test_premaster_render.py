@@ -262,6 +262,31 @@ class SlotTests(Base):
         res = self.render([c])
         self.assertEqual(res['applied'][0]['params']['threshold_db'], -60.0)
 
+    def test_bad_eq_band_fails_alone(self):
+        bad = fix('Gtr:high_cut:1', 'high_cut', {'hz': 1000, 'slope': 30})
+        for cal in (calibration(), {**calibration(), PQ: {'status': 'needs_attention'}}):
+            res = self.render(EQ_FIXES + [bad], cal=cal)
+            self.assertEqual([f['id'] for f in res['failed']], [bad['id']])
+            self.assertEqual(sorted(a['id'] for a in res['applied']), sorted(f['id'] for f in EQ_FIXES))
+        self.assertEqual(self.host.calls, [])
+        res = self.render(EQ_FIXES + [bad])
+        self.assertTrue(all(a['real'] for a in res['applied']))     # good bands still go to Pro-Q 4
+
+    def test_eq_standin_drops_only_the_band_that_raises(self):
+        x = tone_noise()
+        bad = fix('Gtr:bell:9', 'bell', {'hz': 500, 'q': 1})          # no gain_db
+        out, skipped = pr._eq_slot_standin(x, SR, EQ_FIXES[:1] + [bad])
+        self.assertEqual(list(skipped), [bad['id']])
+        np.testing.assert_allclose(out, pr.eq_standin(x, SR, EQ_FIXES[:1]))
+
+    def test_deharsh_without_hz_fails_alone(self):
+        d = fix('V:deharsh_dynamic:1', 'deharsh_dynamic', {'range_db': -3, 'q': 2, 'threshold_db': -30},
+                role='lead_vocal')
+        lc = fix('V:low_cut:1', 'low_cut', {'hz': 140, 'slope': 24}, role='lead_vocal')
+        res = self.render([d, lc], cal=calibration(prods_ready=True))
+        self.assertEqual([f['id'] for f in res['failed']], [d['id']])
+        self.assertEqual([a['id'] for a in res['applied']], [lc['id']])
+
     def test_short_declared_tail_is_trimmed_and_real(self):
         c = fix('V:compress:1', 'compress', {'threshold_rel_db': -7, 'ratio': 2}, role='lead_vocal')
         res = self.render([c], host=FakeHost(tail={PROC: 64}))
@@ -376,6 +401,25 @@ class RenderAllTests(Base):
             self.assertTrue(second[name]['cached'])
             self.assertEqual(second[name]['out'], first[name]['out'])
             self.assertEqual(second[name]['applied'], first[name]['applied'])
+
+    def test_transient_real_failure_is_not_cached(self):
+        first = self.run_all(FakeHost(fail={PROC}))
+        self.assertIn('fallback_reason', first['Voc']['applied'][0])
+        h = FakeHost()
+        second = self.run_all(h)
+        self.assertFalse(second['Voc']['cached'])
+        self.assertTrue(second['Voc']['applied'][0]['real'])
+        self.assertTrue(second['Gtr']['cached'])                    # the clean print still hits
+        self.assertEqual([c['plugin'] for c in h.calls], [PROC])
+        self.assertTrue(self.run_all(FakeHost())['Voc']['cached'])
+
+    def test_standin_by_design_is_cached(self):
+        cal = calibration(); cal[PROC] = {'status': 'needs_attention'}
+        self.plan['Voc'].append(fix('Voc:width:1', 'width', {'blend': 0.18}, stem='Voc'))
+        self.run_all(FakeHost(), cal=cal)
+        h = FakeHost()
+        res = self.run_all(h, cal=cal)
+        self.assertTrue(res['Voc']['cached']); self.assertEqual(h.calls, [])
 
     def test_cache_key_changes_with_fixes_calibration_and_rules(self):
         a = self.run_all(FakeHost())['Voc']['out']

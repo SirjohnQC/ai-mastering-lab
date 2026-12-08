@@ -31,7 +31,7 @@ def by(cs, action, hz=None):
 
 class PremasterRulesTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(RULES_VERSION, 'premaster-rules-v1')
+        self.assertEqual(RULES_VERSION, 'premaster-rules-v2')
 
     def test_lead_vocal(self):
         cs = cands('0 Lead Vocals')
@@ -99,6 +99,11 @@ class PremasterRulesTest(unittest.TestCase):
         s = by(cs, 'saturation')[0]['params']
         self.assertEqual((s['style'], s['band'], s['split_hz'], s['drive'], s['mix']), ('tube', 'low', 200, 1.2, 0.5))
         self.assertEqual(by(cs, 'compress')[0]['params']['ratio'], 2)
+
+    def test_compress_thresholds_match_spike(self):
+        # same reference_level_db metric as the spike: lead act+2, bass act+1
+        self.assertEqual(by(cands('0 Lead Vocals'), 'compress')[0]['params']['threshold_rel_db'], 2)
+        self.assertEqual(by(cands('3 Bass'), 'compress')[0]['params']['threshold_rel_db'], 1)
 
     def test_guitar(self):
         cs = cands('4 Guitar')
