@@ -99,7 +99,9 @@ class HermesTest(unittest.TestCase):
     def test_disabled(self):
         calls = []
         _, rep = ph.decide(self.cands, self.qs, self.measures, ask=lambda p: calls.append(p), enabled=False)
-        self.assertEqual(rep, {'mode': 'fallback', 'reason': 'Hermes off'})
+        self.assertEqual(rep['mode'], 'fallback')
+        self.assertEqual(rep['reason'], 'Hermes off')
+        self.assertEqual(set(rep['fallback_stems'].values()), {'Hermes off'})
         self.assertEqual(calls, [])
 
     def test_non_loopback_raises_before_request(self):
@@ -149,10 +151,13 @@ class FoldTest(unittest.TestCase):
         qs = open_questions(cands)
         kinds = {c['id']: c['action'] for c in cands if any(q['id'] == c['id'] for q in qs)}
         self.assertIn('width', kinds.values())
-        a = good_answer(cands, qs)
-        for q in qs:
-            a['answers'][q['id']] = 'no'
-        dec, rep = ph.decide(cands, qs, ms, ask=lambda p: a)
+        def ask(p):
+            ids = set(p['required_ids'])
+            a = good_answer([c for c in cands if c['id'] in ids], [q for q in qs if q['id'] in ids])
+            for qid in a['answers']:
+                a['answers'][qid] = 'no'
+            return a
+        dec, rep = ph.decide(cands, qs, ms, ask=ask)
         self.assertEqual(rep['mode'], 'hermes')
         for cid, act in kinds.items():
             self.assertFalse(dec[cid]['apply'])
@@ -168,6 +173,62 @@ class FoldTest(unittest.TestCase):
             dec, _ = ph.decide([c], qs, {'fx': {'peak_dbfs': -3}}, ask=lambda p: a)
             self.assertEqual(dec[c['id']]['params'], want)
             self.assertTrue(dec[c['id']]['apply'])
+
+
+class PerStemTest(unittest.TestCase):
+    def setUp(self):
+        self.names = ['0 Lead Vocals', '2 Drums', '3 Bass']
+        self.cands, self.ms = build(self.names, **{'0 Lead Vocals': {'stereo_corr': 0.99}})
+        self.qs = open_questions(self.cands)
+
+    def _ask(self, bad_stem=None, seen=None):
+        def ask(p):
+            if seen is not None:
+                seen.append(p)
+            ids = set(p['required_ids'])
+            cs = [c for c in self.cands if c['id'] in ids]
+            if bad_stem and cs[0]['stem'] == bad_stem:
+                return {'decisions': {}, 'answers': {}}
+            return good_answer(cs, [q for q in self.qs if q['id'] in ids])
+        return ask
+
+    def test_one_request_per_stem_with_own_data(self):
+        seen = []
+        _, rep = ph.decide(self.cands, self.qs, self.ms, ask=self._ask(seen=seen))
+        self.assertEqual(rep['mode'], 'hermes')
+        self.assertEqual(rep['fallback_stems'], {})
+        self.assertEqual(len(seen), 3)
+        for p in seen:
+            self.assertEqual(len(p['stems']), 1)
+            (stem, s), = p['stems'].items()
+            self.assertEqual(p['required_ids'], [c['id'] for c in s['candidates']])
+            self.assertTrue(all(i.startswith(stem + ':') for i in p['required_ids']))
+            self.assertTrue(all(q['id'].startswith(stem + ':') for q in p['questions']))
+        self.assertEqual(sum(len(p['questions']) for p in seen), len(self.qs))
+
+    def test_partial(self):
+        dec, rep = ph.decide(self.cands, self.qs, self.ms, ask=self._ask(bad_stem='2 Drums'))
+        self.assertEqual(rep['mode'], 'partial')
+        self.assertEqual(list(rep['fallback_stems']), ['2 Drums'])
+        self.assertNotIn('reason', rep)
+        self.assertEqual(set(dec), {c['id'] for c in self.cands})
+        vocal = [c['id'] for c in self.cands if c['stem'] == '0 Lead Vocals'][0]
+        drum = [c['id'] for c in self.cands if c['stem'] == '2 Drums'][0]
+        self.assertEqual(dec[vocal]['strength'], 0.5)
+        self.assertEqual(dec[drum]['strength'], 1.0)
+
+    def test_connection_error_stops_early(self):
+        calls = []
+
+        def boom(p):
+            calls.append(p)
+            raise URLError('refused')
+        dec, rep = ph.decide(self.cands, self.qs, self.ms, ask=boom)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(rep['mode'], 'fallback')
+        self.assertTrue(rep['reason'].startswith('URLError: '))
+        self.assertEqual(set(rep['fallback_stems']), set(self.names))
+        self.assertEqual(set(dec), {c['id'] for c in self.cands})
 
 
 if __name__ == '__main__':

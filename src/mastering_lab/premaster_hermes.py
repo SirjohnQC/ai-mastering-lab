@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+from urllib.error import URLError
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
@@ -29,10 +30,16 @@ def request(payload: dict, *, model='hermes3:8b', endpoint='http://127.0.0.1:114
     parsed = urlparse(endpoint)
     if parsed.scheme != 'http' or parsed.hostname not in ('localhost', '127.0.0.1', '::1'):
         raise ValueError('Only a local Ollama server is allowed for premaster decisions.')
+    user = json.dumps(payload, ensure_ascii=False)
+    ids = payload.get('required_ids')
+    if ids:
+        user += ('\nReturn a decision for EVERY one of these ids: ' + json.dumps(ids, ensure_ascii=False)
+                 + '\nAnswer each question with exactly one of its listed choices: '
+                 + json.dumps({q['id']: q['choices'] for q in payload.get('questions', [])}, ensure_ascii=False))
     body = json.dumps({'model': model, 'stream': False, 'format': 'json',
                        'options': {'temperature': 0, 'num_predict': 1500},
                        'messages': [{'role': 'system', 'content': SYSTEM},
-                                    {'role': 'user', 'content': json.dumps(payload, ensure_ascii=False)}]},
+                                    {'role': 'user', 'content': user}]},
                       ensure_ascii=False).encode('utf-8')
     req = Request(endpoint.rstrip('/') + '/api/chat', data=body,
                   headers={'Content-Type': 'application/json'}, method='POST')
@@ -85,17 +92,15 @@ def _summary(c):
     return f"{c['plugin']}: {bits}. {c['why_en']}"
 
 
-def _payload(candidates, questions, measures):
-    stems = {}
-    for c in candidates:
-        s = stems.setdefault(c['stem'], {
-            'role': c['role'],
-            'measures': {k: (measures.get(c['stem']) or {}).get(k) for k in _KEY_MEASURES
-                         if (measures.get(c['stem']) or {}).get(k) is not None},
-            'candidates': []})
-        s['candidates'].append({'id': c['id'], 'action': c['action'], 'summary': _summary(c),
-                                'default': c['default']})
-    return {'stems': stems,
+def _payload(stem, cands, questions, measures):
+    """One stem only: its role, 6 key measures, its candidates and its questions."""
+    m = measures.get(stem) or {}
+    return {'stems': {stem: {
+                'role': cands[0]['role'],
+                'measures': {k: m[k] for k in _KEY_MEASURES if m.get(k) is not None},
+                'candidates': [{'id': c['id'], 'action': c['action'], 'summary': _summary(c),
+                                'default': c['default']} for c in cands]}},
+            'required_ids': [c['id'] for c in cands],
             'questions': [{'id': q['id'], 'question': q['question_en'], 'choices': q['choices']}
                           for q in questions],
             'strengths': list(STRENGTHS)}
@@ -128,27 +133,56 @@ def _fold(decisions, answers, candidates):
             d['apply'] = ans == 'yes'
 
 
-def _fallback(candidates, questions, measures, reason):
+def _fallback(candidates, questions, measures, reason=None):
     decisions = {c['id']: {'apply': bool(c['default']), 'strength': 1.0,
                            'reason': c.get('why_en') or c.get('why_fr') or c['code']}
                  for c in candidates}
     _fold(decisions, _fallback_answers(candidates, questions, measures), candidates)
-    return decisions, {'mode': 'fallback', 'reason': reason}
+    return decisions
+
+
+_CONN = (URLError, ConnectionError, TimeoutError)
 
 
 def decide(candidates, questions, measures, *, ask=None, enabled=True, model='hermes3:8b'):
-    """Return (decisions, report). Never raises; falls back to rule defaults."""
+    """Return (decisions, report). Asks Hermes once per stem; never raises.
+
+    An invalid answer sends only that stem to rule defaults. A connection error
+    stops further requests and every remaining stem falls back.
+    """
+    stems = {}
     try:
-        if not enabled:
-            return _fallback(candidates, questions, measures, 'Hermes off')
-        payload = _payload(candidates, questions, measures)
-        raw = (ask or (lambda p: request(p, model=model)))(payload)
-        checked = validate(raw, candidates, questions)
-        decisions = copy.deepcopy(checked['decisions'])
-        _fold(decisions, checked['answers'], candidates)
-        return decisions, {'mode': 'hermes', 'model': model, 'answers': checked['answers']}
+        for c in candidates:
+            stems.setdefault(c['stem'], []).append(c)
+        qids = {}
+        for q in questions:
+            qids[q['id']] = q
+        decisions, bad, answers = {}, {}, {}
+        down = None if enabled else 'Hermes off'
+        for stem, cs in stems.items():
+            qs = [qids[c['id']] for c in cs if c['id'] in qids]
+            if down:
+                bad[stem] = down
+            else:
+                try:
+                    raw = (ask or (lambda p: request(p, model=model)))(_payload(stem, cs, qs, measures))
+                    checked = validate(raw, cs, qs)
+                    d = copy.deepcopy(checked['decisions'])
+                    _fold(d, checked['answers'], cs)
+                    decisions.update(d)
+                    answers.update(checked['answers'])
+                    continue
+                except _CONN as exc:
+                    down = f'{type(exc).__name__}: {exc}'
+                    bad[stem] = down
+                except Exception as exc:
+                    bad[stem] = f'{type(exc).__name__}: {exc}'
+            decisions.update(_fallback(cs, qs, measures))
+        if not bad:
+            return decisions, {'mode': 'hermes', 'model': model, 'answers': answers, 'fallback_stems': {}}
+        if len(bad) < len(stems):
+            return decisions, {'mode': 'partial', 'model': model, 'answers': answers, 'fallback_stems': bad}
+        reason = down or '; '.join(f'{k}: {v}' for k, v in bad.items())
+        return decisions, {'mode': 'fallback', 'reason': reason, 'fallback_stems': bad}
     except Exception as exc:
-        try:
-            return _fallback(candidates, questions, measures, f'{type(exc).__name__}: {exc}')
-        except Exception as exc2:  # defensive: malformed candidates
-            return {}, {'mode': 'fallback', 'reason': f'{type(exc2).__name__}: {exc2}'}
+        return {}, {'mode': 'fallback', 'reason': f'{type(exc).__name__}: {exc}', 'fallback_stems': {}}
