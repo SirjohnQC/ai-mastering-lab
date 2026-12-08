@@ -143,3 +143,33 @@ def test_all_new_steps_bilingual():
         assert step.fr.strip() and step.en.strip() and step.fr != step.en, step.code
     assert [x.code for x in steps] == ['print_failed', 'release_checking', 'release_blocked',
                                        'release_blocked', 'release_error', 'review_spectrum', 'done']
+
+
+def _v030_verdict(reason, status='incomplete'):
+    v = _verdict('hA', status, car=[reason], car_state='no_vocal')
+    return v
+
+
+def test_v030_no_vocal_stem_verdict_reads_as_instrumental():
+    for legacy, new in (('no_vocal_stem', 'instrumental'), ('all_vocal', 'a_cappella')):
+        s = _state(); _rated(s); store_check(s, 'A', _v030_verdict(legacy))
+        verdict = learning_state.check_for(s, 'A', 'hA')
+        assert verdict['rows']['car']['reasons'] == [new]
+        assert verdict['rows']['car']['state'] == 'pass' and verdict['status'] == 'pass'
+        assert song_status(_row(), 'hA', verdict) == 'pass'
+        step = next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H)
+        assert step.code == 'done'  # no fix_mix / hear_car loop
+        assert song_status(_row(), 'hA', verdict, report=_clean()) == 'ready'
+
+
+def test_v030_verdict_still_waits_for_ratings():
+    s = _state(); store_check(s, 'A', _v030_verdict('no_vocal_stem', status='incomplete'))
+    s['checks']['A']['rows']['earbuds'] = {'state': 'unrated', 'stars': None}
+    assert next_step(_lib(), _proj(_row()), s, analyzing=None, hashes=H).code == 'play_rate'
+
+
+def test_apply_ratings_maps_legacy_reasons():
+    from mastering_lab.learning_check import apply_ratings
+    from mastering_lab.learning_simulate import DEFAULT_SETTINGS
+    out = apply_ratings(_v030_verdict('no_vocal_stem'), {'headphones': 5, 'earbuds': 5}, DEFAULT_SETTINGS)
+    assert out['rows']['car']['reasons'] == ['instrumental'] and out['status'] == 'pass'

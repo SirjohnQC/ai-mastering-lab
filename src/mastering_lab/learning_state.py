@@ -10,7 +10,7 @@ import os
 from collections import namedtuple
 from pathlib import Path
 
-from .learning_check import REASON_TEXT, _NON_FAILING
+from .learning_check import REASON_TEXT, _NON_FAILING, upgrade_legacy
 from .plugin_suggest import load_installed, normalize
 from .release_report import report_for
 from .release_rules import overall, qc_sort
@@ -89,7 +89,7 @@ def check_for(state: dict, track_path: str, master_hash: str, fingerprint: str |
         return None
     if fingerprint is not None and verdict.get('fingerprint') != fingerprint:
         return None  # references, library or settings changed since: out of date
-    return verdict
+    return upgrade_legacy(verdict)
 
 
 def set_vocal_skipped(state: dict, track_path: str, skipped: bool) -> None:

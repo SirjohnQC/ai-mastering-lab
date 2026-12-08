@@ -287,6 +287,42 @@ def check_song(row: dict, library: dict, settings: dict, ratings: dict) -> dict:
                          ratings, settings)
 
 
+_LEGACY_REASONS = {'no_vocal_stem': 'instrumental', 'all_vocal': 'a_cappella'}
+
+
+def _migrate_car(rows: dict) -> bool:
+    """Map v0.30 car reasons onto today's and recompute the car state like check_song does."""
+    car = rows.get('car') or {}
+    reasons = car.get('reasons') or []
+    if not any(r in _LEGACY_REASONS for r in reasons):
+        return False
+    car['reasons'] = [_LEGACY_REASONS.get(r, r) for r in reasons]
+    car['state'] = 'fail' if any(r not in _NON_FAILING for r in car['reasons']) else 'pass'
+    return True
+
+
+def _status_from_rows(rows: dict) -> str:
+    states = [rows.get(k, {}).get('state') for k in ('headphones', 'earbuds', 'car', 'mono')]
+    no_refs = 'no_references' in rows.get('car', {}).get('reasons', [])
+    if 'unrated' in states or 'no_vocal' in states or no_refs:
+        return 'incomplete'
+    return 'pass' if all(s == 'pass' for s in states) else 'not_yet'
+
+
+def upgrade_legacy(verdict: dict) -> dict:
+    """The verdict with v0.30 reasons (no_vocal_stem, all_vocal) mapped to instrumental / a_cappella.
+
+    A stored verdict stays current when only these texts changed, so it is upgraded when read.
+    Returns the same object when there is nothing to upgrade.
+    """
+    if not any(r in _LEGACY_REASONS for r in ((verdict.get('rows') or {}).get('car') or {}).get('reasons') or []):
+        return verdict
+    out = copy.deepcopy(verdict)
+    _migrate_car(out['rows'])
+    out['status'] = _status_from_rows(out['rows'])
+    return out
+
+
 def apply_ratings(verdict: dict, ratings: dict, settings: dict, *, vocal_skipped: bool = False) -> dict:
     """A copy of the verdict with the rating rows and the status rebuilt from these ratings.
 
@@ -296,20 +332,14 @@ def apply_ratings(verdict: dict, ratings: dict, settings: dict, *, vocal_skipped
     """
     margins = settings['margins']
     rows = copy.deepcopy(verdict.get('rows', {}))
+    _migrate_car(rows)
     car = rows.get('car', {})
     if vocal_skipped and 'print_failed' in car.get('reasons', []):
         car['reasons'] = ['vocal_skipped' if r == 'print_failed' else r for r in car['reasons']]
         car['state'] = 'fail' if any(r not in _NON_FAILING for r in car['reasons']) else 'pass'
     rows['headphones'] = _rating(ratings.get('headphones'), margins)
     rows['earbuds'] = _rating(ratings.get('earbuds'), margins)
-    states = [rows.get(k, {}).get('state') for k in ('headphones', 'earbuds', 'car', 'mono')]
-    no_refs = 'no_references' in rows.get('car', {}).get('reasons', [])
-    if 'unrated' in states or 'no_vocal' in states or no_refs:
-        status = 'incomplete'
-    elif all(s == 'pass' for s in states):
-        status = 'pass'
-    else:
-        status = 'not_yet'
+    status = _status_from_rows(rows)
     out = copy.deepcopy(verdict)
     out['rows'] = {'headphones': rows.pop('headphones'), 'earbuds': rows.pop('earbuds'), **rows}
     out['status'] = status
