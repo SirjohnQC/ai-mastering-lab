@@ -3,7 +3,6 @@ import sys
 import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from mastering_lab import proq4
 from mastering_lab.proq4 import (band_changes, verify_readback, q_normalized,
                                  threshold_normalized, SHAPES, SLOPES)
 
@@ -72,13 +71,44 @@ class BandTests(unittest.TestCase):
         _, exp = band_changes(fake_inspect(), [cand('notch_dynamic', hz=744, range_db=-4, q=8,
                                                      threshold_db=-30)])
         good = [{'index': 2, 'display_text': '744.00 Hz'}, {'index': 9, 'display_text': '-4.00 dB'},
-                {'index': 4, 'display_text': '8.000'}]
+                {'index': 4, 'display_text': '8.000'}, {'index': 0, 'text': 'Used'},
+                {'index': 1, 'text': 'Enabled'}, {'index': 5, 'text': 'Bell'},
+                {'index': 11, 'text': 'Dynamics Manual'}, {'index': 12, 'text': '-30.0 dB'}]
         verify_readback(exp, good)
         bad = [dict(good[0], display_text='770.0 Hz')] + good[1:]
         with self.assertRaises(ValueError):
             verify_readback(exp, bad)
         with self.assertRaises(ValueError):
             verify_readback(exp, good[1:])
+
+    def test_probed_texts_pinned(self):
+        # strings probed on the real Pro-Q 4 via mastering-host render
+        bands = [cand('low_cut', hz=140, slope=24), cand('high_shelf', hz=10000, gain_db=-1),
+                 cand('notch_dynamic', hz=744, range_db=-4, q=8, threshold_db=-30)]
+        _, exp = band_changes(fake_inspect(), bands)
+        texts = {e['index']: e['want'] for e in exp if e['kind'] == 'text'}
+        self.assertEqual(texts[5], 'Low Cut')
+        self.assertEqual(texts[6], '24 dB/oct')
+        self.assertEqual(texts[0], 'Used')
+        self.assertEqual(texts[1], 'Enabled')
+        self.assertEqual(texts[24 + 5], 'High Shelf')
+        self.assertEqual(texts[48 + 5], 'Bell')
+        self.assertEqual(texts[48 + 11], 'Dynamics Manual')
+        self.assertIn({'index': 48 + 12, 'want': -30.0, 'kind': 'db'}, exp)
+
+    def test_wrong_shape_detected(self):
+        _, exp = band_changes(fake_inspect(), [cand('low_cut', hz=140, slope=24)])
+        rb = [{'index': 2, 'text': '140.00 Hz'}, {'index': 0, 'text': 'Used'},
+              {'index': 1, 'text': 'Enabled'}, {'index': 6, 'text': '24 dB/oct'},
+              {'index': 5, 'text': 'Bell'}]
+        with self.assertRaises(ValueError):
+            verify_readback(exp, rb)
+        rb[-1]['text'] = 'Low Cut'
+        verify_readback(exp, rb)
+
+    def test_missing_key_is_valueerror(self):
+        with self.assertRaises(ValueError):
+            band_changes(fake_inspect(), [cand('bell', hz=500, q=1)])
 
     def test_khz_and_text(self):
         verify_readback([{'index': 2, 'want': 1200, 'kind': 'hz'}],

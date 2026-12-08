@@ -55,6 +55,9 @@ MAX_BANDS = 24
 _ACTION_SHAPE = {'low_cut': 'lowcut', 'high_cut': 'highcut', 'bell': 'bell', 'notch': 'bell',
                  'notch_dynamic': 'bell', 'deharsh_dynamic': 'bell', 'high_shelf': 'highshelf'}
 _DYNAMIC = ('notch_dynamic', 'deharsh_dynamic')
+# Display texts probed on the real Pro-Q 4 (Low Shelf is unprobed, best guess).
+SHAPE_TEXT = {'bell': 'Bell', 'lowshelf': 'Low Shelf', 'lowcut': 'Low Cut',
+              'highshelf': 'High Shelf', 'highcut': 'High Cut'}
 
 
 def q_normalized(q: float) -> float:
@@ -87,32 +90,44 @@ def band_changes(inspect: dict, bands: list[dict]):
         action = band.get('action'); p = band.get('params', {})
         if action not in _ACTION_SHAPE: raise ValueError(f'Unknown EQ action {action!r}')
         idx = lambda nm: index_of(params, f'Band {n} {nm}')
-        hz = float(p['hz'])
+        def need(key):
+            if p.get(key) is None: raise ValueError(f'{action} needs {key!r}')
+            return float(p[key])
+        hz = need('hz')
+        shape = _ACTION_SHAPE[action]
         changes += [(idx('Used'), 1.0), (idx('Enabled'), 1.0),
                     (idx('Shape'), SHAPES[_ACTION_SHAPE[action]]),
                     (idx('Frequency'), frequency_normalized(hz))]
-        expected.append({'index': idx('Frequency'), 'want': hz, 'kind': 'hz'})
+        expected += [{'index': idx('Frequency'), 'want': hz, 'kind': 'hz'},
+                     {'index': idx('Used'), 'want': 'Used', 'kind': 'text'},
+                     {'index': idx('Enabled'), 'want': 'Enabled', 'kind': 'text'},
+                     {'index': idx('Shape'), 'want': SHAPE_TEXT[shape], 'kind': 'text'}]
         if action in ('low_cut', 'high_cut'):
             slope = int(p.get('slope', 12))
             if slope not in SLOPES: raise ValueError(f'Unsupported slope {slope}')
             changes.append((idx('Slope'), SLOPES[slope]))
+            expected.append({'index': idx('Slope'), 'want': f'{slope} dB/oct', 'kind': 'text'})
         elif action in _DYNAMIC:
             thr = p.get('threshold_db')
             if thr is None: raise ValueError('threshold_db must be filled before rendering')
-            rng = float(p['range_db']); q = float(p['q'])
+            rng = need('range_db'); q = need('q')
             changes += [(idx('Gain'), gain_normalized(0.0)), (idx('Q'), q_normalized(q)),
                         (idx('Dynamic Range'), gain_normalized(rng)),
                         (idx('Dynamics Auto'), 1.0),
                         (idx('Threshold'), threshold_normalized(float(thr)))]
-            expected += [{'index': idx('Q'), 'want': q, 'kind': 'q'},
+            expected += [{'index': idx('Dynamics Auto'), 'want': 'Dynamics Manual', 'kind': 'text'},
+                         {'index': idx('Threshold'), 'kind': 'db',
+                          'want': min(max(float(thr), -48.0), -0.5)},
+                         {'index': idx('Q'), 'want': q, 'kind': 'q'},
                          {'index': idx('Dynamic Range'), 'want': rng, 'kind': 'db'}]
         else:
-            g = float(p['gain_db'])
+            g = need('gain_db')
             changes.append((idx('Gain'), gain_normalized(g)))
             expected.append({'index': idx('Gain'), 'want': g, 'kind': 'db'})
-            if 'q' in p:
-                changes.append((idx('Q'), q_normalized(float(p['q']))))
-                expected.append({'index': idx('Q'), 'want': float(p['q']), 'kind': 'q'})
+            if p.get('q') is not None:
+                q = need('q')
+                changes.append((idx('Q'), q_normalized(q)))
+                expected.append({'index': idx('Q'), 'want': q, 'kind': 'q'})
     return changes, expected
 
 
