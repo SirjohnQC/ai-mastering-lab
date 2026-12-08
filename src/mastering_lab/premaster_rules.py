@@ -1,0 +1,242 @@
+"""Per-role rules: stem measurements -> candidate fixes (no audio, no AI)."""
+from __future__ import annotations
+
+import copy
+
+from .premaster_measure import band_threshold_db
+
+RULES_VERSION = 'premaster-rules-v1'
+
+PRO_Q = 'FabFilter Pro-Q 4'
+SATURN = 'FabFilter Saturn 2'
+PRO_C = 'FabFilter Pro-C 3'
+PRO_G = 'FabFilter Pro-G'
+
+DAMP, CLAMP, DROP_BELOW = 0.7, 2.5, 0.25
+RING_MIN_PROMINENCE = 11.0
+MAX_NOTCHES = 4
+MUTE_BELOW_PEAK_DB = -50.0
+
+# role -> (factor on lowest real band, min hz, max hz). Factors are tuned so
+# the Sunrise measurements land on the cuts heard in the spike.
+_LOW_CUT = {
+    'lead_vocal': (0.9, 100, 180),
+    'backing_vocal': (0.9, 150, 220),
+    'guitar': (1.25, 60, 100),
+    'bass': (0.95, 25, 40),
+    'drums': (1.1, 30, 40),
+    'percussion': (1.1, 40, 100),
+    'synth': (0.6, 150, 300),
+    'keys': (0.6, 150, 300),
+    'strings': (1.0, 80, 150),
+}
+
+
+def static_move(raw_db: float):
+    """Old-tool limits for a static EQ move: damp to 70 %, clamp +-2.5 dB, drop < 0.25 dB."""
+    v = max(-CLAMP, min(CLAMP, raw_db * DAMP))
+    return None if abs(v) < DROP_BELOW else round(v, 2)
+
+
+def _approved(gain_db: float):
+    """A move already settled at its final size, run through the same limits."""
+    return static_move(gain_db / DAMP)
+
+
+def _low_cut_hz(role, m):
+    f, lo, hi = _LOW_CUT[role]
+    base = float(m.get('lowest_real_band_hz') or lo)
+    hz = max(lo, min(hi, base * f))
+    return int(round(hz / 5.0) * 5)
+
+
+class _Builder:
+    def __init__(self, name, role, m, song):
+        self.name, self.role, self.m = name, role, m
+        self.path = (song.get('paths') or {}).get(name)
+        self.out = []
+        self.count = {}
+
+    def add(self, action, plugin, family, params, code, why_en, why_fr, evidence=None,
+            severity='info', strength_range=None):
+        n = self.count[action] = self.count.get(action, 0) + 1
+        self.out.append({
+            'id': f'{self.name}:{action}:{n}', 'stem': self.name, 'role': self.role,
+            'code': code, 'action': action, 'plugin': plugin, 'params': params,
+            'evidence': evidence or {}, 'severity': severity, 'default': True,
+            'strength_range': strength_range if strength_range is not None else _default_range(action, params),
+            'family': family, 'why_fr': why_fr, 'why_en': why_en,
+        })
+
+    def low_cut(self, slope=24):
+        hz = _low_cut_hz(self.role, self.m)
+        low = self.m.get('lowest_real_band_hz')
+        self.add('low_cut', PRO_Q, 'cut', {'hz': hz, 'slope': slope}, 'premaster_low_cut',
+                 f'Nothing useful below about {low:g} Hz; cut the rumble at {hz} Hz.',
+                 f'Rien d\'utile sous environ {low:g} Hz; on coupe les graves parasites a {hz} Hz.',
+                 {'lowest_real_band_hz': low})
+
+    def rings(self, dynamic, gain_db=-2.5, min_hz=0, q=8):
+        res = [r for r in self.m.get('resonances', [])
+               if r[1] >= RING_MIN_PROMINENCE and r[0] >= min_hz]
+        res = sorted(res, key=lambda r: -r[1])[:MAX_NOTCHES]
+        for hz, prom in sorted(res):
+            ev = {'hz': hz, 'prominence_db': prom}
+            sev = 'warn' if prom >= 18 else 'info'
+            if dynamic:
+                self.add('notch_dynamic', PRO_Q, 'notch',
+                         {'hz': hz, 'range_db': -4, 'q': q, 'threshold_db': self._thr(hz, -3)},
+                         'premaster_ring_notch',
+                         f'A ring at {hz} Hz sticks out by {prom:g} dB; dip it only when it rings.',
+                         f'Une resonance a {hz} Hz depasse de {prom:g} dB; on la baisse seulement quand elle sonne.',
+                         ev, sev)
+            else:
+                self.add('notch', PRO_Q, 'notch', {'hz': hz, 'gain_db': gain_db, 'q': q},
+                         'premaster_ring_notch',
+                         f'A ring at {hz} Hz sticks out by {prom:g} dB; notch it.',
+                         f'Une resonance a {hz} Hz depasse de {prom:g} dB; on la creuse.',
+                         ev, sev)
+
+    def _thr(self, hz, offset):
+        if self.path is None:
+            return None
+        return band_threshold_db(self.path, hz, offset)
+
+    def deharsh(self, hz, range_db, q=2):
+        self.add('deharsh_dynamic', PRO_Q, 'deharsh',
+                 {'hz': hz, 'range_db': range_db, 'q': q, 'threshold_db': self._thr(hz, -2)},
+                 'premaster_deharsh',
+                 f'Soften the {hz} Hz area only when it gets harsh.',
+                 f'Adoucit la zone {hz} Hz seulement quand elle devient dure.')
+
+    def bell(self, hz, gain_db, q, why_en, why_fr, code):
+        g = _approved(gain_db)
+        if g is None:
+            return
+        self.add('bell', PRO_Q, 'tone', {'hz': hz, 'gain_db': g, 'q': q}, code, why_en, why_fr)
+
+    def saturation(self, style, drive, mix, why_en, why_fr, band='full', split_hz=None):
+        p = {'style': style, 'drive': drive, 'mix': mix, 'band': band}
+        if split_hz:
+            p['split_hz'] = split_hz
+        self.add('saturation', SATURN, 'saturation', p, 'premaster_saturation', why_en, why_fr)
+
+    def compress(self, threshold_rel_db, ratio, why_en, why_fr):
+        self.add('compress', PRO_C, 'dynamics',
+                 {'threshold_rel_db': threshold_rel_db, 'ratio': ratio}, 'premaster_compress',
+                 why_en, why_fr)
+
+
+def _default_range(action, params):
+    for key in ('gain_db', 'range_db', 'depth_db', 'mix', 'blend'):
+        if key in params:
+            return [0, abs(params[key])]
+    if action == 'compress':
+        return [1, params['ratio']]
+    return [1, 1]
+
+
+def candidates_for(name: str, role: str, measure: dict, song: dict) -> list:
+    b = _Builder(name, role, measure, song or {})
+    m = measure
+    if role == 'fx_other':
+        quiet = m.get('silent') or m.get('peak_dbfs', 0) < MUTE_BELOW_PEAK_DB
+        if quiet:
+            b.add('level', PRO_Q, 'level', {'mute': True}, 'premaster_level',
+                  'This stem is almost silent; mute it so only noise is removed.',
+                  'Ce stem est presque silencieux; on le coupe pour retirer le bruit.',
+                  {'peak_dbfs': m.get('peak_dbfs')}, strength_range=[1, 1])
+        else:
+            b.add('level', PRO_Q, 'level', {'gain_db': -6}, 'premaster_level',
+                  'Unknown stem; turn it down a little to be safe.',
+                  'Stem inconnu; on le baisse un peu par prudence.',
+                  {'peak_dbfs': m.get('peak_dbfs')}, strength_range=[1, 1])
+        return b.out
+    if role not in _LOW_CUT:
+        return b.out
+    if m.get('silent'):
+        return b.out
+
+    if role == 'lead_vocal':
+        b.low_cut()
+        b.rings(dynamic=True, min_hz=500)
+        b.bell(3500, 1.5, 0.7, 'A touch of presence around 3.5 kHz so the voice sits forward.',
+               'Un peu de presence vers 3,5 kHz pour garder la voix devant.', 'premaster_presence')
+        b.deharsh(7000, -3)
+        g = _approved(-1)
+        b.add('high_shelf', PRO_Q, 'tone', {'hz': 10000, 'gain_db': g}, 'premaster_air_trim',
+              'Take 1 dB off the top end; air comes from saturation instead.',
+              'On retire 1 dB dans l\'aigu; l\'air vient de la saturation.')
+        b.add('expand', PRO_G, 'dynamics', {'threshold_rel_db': -20, 'depth_db': -6}, 'premaster_expand',
+              'Turn the gaps between phrases down a little (breaths, bleed).',
+              'On baisse un peu les silences entre les phrases (souffles, bleed).')
+        b.compress(-7, 2, 'Light 2:1 compression to even out the voice.',
+                   'Compression legere 2:1 pour egaliser la voix.')
+        b.saturation('tape', 0.6, 0.12, 'A little tape adds air without EQ boost above 8 kHz.',
+                     'Un peu de bande ajoute de l\'air sans boost EQ au-dessus de 8 kHz.')
+        if m.get('stereo_corr', 0) >= 0.95:
+            b.add('width', 'FabFilter Timeless 3', 'width', {'blend': 0.18}, 'premaster_width',
+                  'The voice is mono; a light doubler (18 %) gives it some width.',
+                  'La voix est mono; un leger doubleur (18 %) lui donne de la largeur.',
+                  {'stereo_corr': m.get('stereo_corr')})
+    elif role == 'backing_vocal':
+        b.low_cut()
+        b.rings(dynamic=False, gain_db=-2.5)
+    elif role == 'bass':
+        b.low_cut()
+        b.add('high_cut', PRO_Q, 'cut', {'hz': 1000, 'slope': 24}, 'premaster_high_cut',
+              'Nothing musical in the bass above 1 kHz; that is bleed and rings.',
+              'Rien de musical dans la basse au-dessus de 1 kHz; ce sont des fuites.')
+        b.saturation('tube', 1.2, 0.5, 'Tube warmth on the low band only, for presence on small speakers.',
+                     'Chaleur a lampes sur le bas seulement, pour la presence sur petits haut-parleurs.',
+                     band='low', split_hz=200)
+        b.compress(-8, 2, 'Gentle 2:1 compression to steady the bass.',
+                   'Compression douce 2:1 pour stabiliser la basse.')
+    elif role == 'guitar':
+        b.low_cut()
+        b.bell(180, -2, 1.4, 'Trim the mud around 180 Hz.', 'On retire la boue vers 180 Hz.', 'premaster_mud')
+        b.rings(dynamic=False, gain_db=-2.5, min_hz=250)
+        b.deharsh(3000, -2, q=1.5)
+        b.saturation('tape', 0.5, 0.12, 'A touch of tape for sparkle with no top-end EQ boost.',
+                     'Une touche de bande pour le brillant, sans boost EQ dans l\'aigu.')
+    elif role in ('synth', 'keys', 'strings'):
+        b.low_cut()
+        b.rings(dynamic=False, gain_db=-2.0, min_hz=250)
+        if role != 'synth':
+            b.deharsh(3000, -2, q=1.5)
+    else:  # drums, percussion: low cut only
+        b.low_cut(slope=12 if role == 'percussion' else 24)
+    return b.out
+
+
+_SCALED = ('gain_db', 'range_db', 'depth_db', 'mix', 'blend')
+
+
+def apply_strength(candidate: dict, strength: float) -> dict:
+    """Scale a candidate's move by `strength` (0.25..1.0); never below strength_range[0]."""
+    c = copy.deepcopy(candidate)
+    lo, hi = c['strength_range']
+    for k in _SCALED:
+        if k in c['params'] and c['params'][k] is not None:
+            full = c['params'][k]
+            mag = max(abs(full) * strength, lo)
+            mag = min(mag, max(abs(full), lo))
+            c['params'][k] = round(mag if full >= 0 else -mag, 4)
+    if c['action'] == 'compress':
+        c['params']['ratio'] = round(1 + (c['params']['ratio'] - 1) * strength, 4)
+    c['strength'] = strength
+    return c
+
+
+def open_questions(cands: list) -> list:
+    qs = []
+    for c in cands:
+        if c['action'] == 'level' and c['role'] == 'fx_other':
+            qs.append({'id': c['id'], 'question_en': f"{c['stem']}: mute or turn down (-6 / -12 dB)?",
+                       'choices': ['mute', '-6', '-12']})
+        elif c['action'] == 'width' and c['role'] == 'lead_vocal':
+            qs.append({'id': c['id'], 'question_en': f"{c['stem']}: add width?", 'choices': ['yes', 'no']})
+        elif c['action'] == 'saturation' and c['role'] == 'bass' and c['params'].get('band') == 'low':
+            qs.append({'id': c['id'], 'question_en': f"{c['stem']}: add low saturation?",
+                       'choices': ['yes', 'no']})
+    return qs
