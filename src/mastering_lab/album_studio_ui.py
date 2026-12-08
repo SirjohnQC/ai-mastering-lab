@@ -1432,7 +1432,7 @@ class AlbumStudioPage(QWidget):
     def _album_text(french, english):
         return english if get_language() == 'en' else french
 
-    def _card_status(self, track):
+    def _card_status(self, track, release=None):
         status = track.get('status', 'waiting')
         result = track.get('result') or {}
         if status in ('qc_pass', 'needs_review') and not Path(result.get('file') or '.').is_file():
@@ -1440,11 +1440,12 @@ class AlbumStudioPage(QWidget):
         if status == 'qc_pass':
             return self._album_text('Master vérifié', 'Master verified'), '#a6e2bd'
         if status == 'needs_review':
-            from .learning_simulate import load_settings
-            from .release_rules import qc_sort, release_settings
-            verdict, _reason = qc_sort(result, release_settings(load_settings(self.root)))
+            from .release_rules import qc_sort
+            verdict, reason = qc_sort(result, release if release is not None else self._release_settings())
             if verdict == 'accepted':
                 return self._album_text('Master accepté (note)', 'Master accepted (note)'), '#a6e2bd'
+            if reason == 'loudness':
+                return self._album_text('Volume hors cible', 'Loudness off target'), '#ff9f9f'
             return self._album_text('Crêtes trop fortes', 'Peaks too high'), '#ff9f9f'
         if status == 'error':
             return self._album_text('Rendu en échec', 'Render failed'), '#ff9f9f'
@@ -1972,6 +1973,7 @@ class AlbumStudioPage(QWidget):
         self.track_list._hovered_item = None
         self.track_list.clear()
         tracks = self.project['tracks']
+        release = self._release_settings()  # read once: a broken settings file must not kill the refresh
         for i, track in enumerate(tracks):
             path=track['path']
             card = AlbumSelectableCard(lambda source=path: self._select_song(source))
@@ -1988,7 +1990,7 @@ class AlbumStudioPage(QWidget):
             name = QLabel(track['title'])
             name.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             name.setStyleSheet('font-size:14px;font-weight:650;background:transparent')
-            status, color = self._card_status(track)
+            status, color = self._card_status(track, release)
             heading = QHBoxLayout()
             heading.addWidget(name, 1)
             badge = QLabel(status)
@@ -2245,7 +2247,10 @@ class AlbumStudioPage(QWidget):
     def _release_settings(self):
         from .learning_simulate import load_settings
         from .release_rules import release_settings
-        return release_settings(load_settings(self.root))
+        try:
+            return release_settings(load_settings(self.root))
+        except (ValueError, OSError):  # broken learning_settings.json: fall back to the defaults
+            return release_settings({})
 
     def _check_release(self):
         if self._busy() or not self.project['tracks']:

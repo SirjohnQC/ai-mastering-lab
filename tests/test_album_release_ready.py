@@ -86,3 +86,25 @@ def test_desktop_wires_try_again():
     src = (Path(__file__).parents[1] / 'src' / 'mastering_lab' / 'desktop.py').read_text(encoding='utf-8')
     assert 'reproduceRequested.connect' in src and 'request_reproduce' in src
     assert "payload.get('summary')" in src
+
+
+def test_card_status_loudness_block_is_not_peaks(tmp_path, page):
+    master = tmp_path / 'm.wav'
+    master.write_bytes(b'x')
+    quiet = {'status': 'needs_review', 'file': str(master), 'output_true_peak_dbtp': -3.0,
+             'output_sample_peak_dbfs': -4.0, 'output_lufs': -25.0}
+    text, _ = page._card_status(_track('a.wav', status='needs_review', result=quiet))
+    assert 'Loudness off target' in text
+    assert 'Peaks' not in text
+
+
+def test_broken_settings_file_does_not_kill_refresh(tmp_path, page):
+    (tmp_path / 'settings' / 'learning_settings.json').write_text('{ not json', encoding='utf-8')
+    master = tmp_path / 'm.wav'
+    master.write_bytes(b'x')
+    page.project['tracks'] = [_track('a.wav', status='needs_review', result={
+        'status': 'needs_review', 'file': str(master), 'output_true_peak_dbtp': -1.5,
+        'output_sample_peak_dbfs': -2.0, 'output_lufs': -14.0})]
+    page._refresh()
+    assert page.track_list.count() == 1
+    assert page._release_settings()['tp_block_dbtp'] == -0.5
