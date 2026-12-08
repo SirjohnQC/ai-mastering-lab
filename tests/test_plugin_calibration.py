@@ -88,6 +88,20 @@ class CalibrationTests(unittest.TestCase):
         self.run_cal(r)
         self.assertGreater(len(r.calls), n)
 
+    def test_recipe_version_change_recalibrates(self):
+        import dataclasses
+        r = FakeRunner(); e = self.run_cal(r)['FabFilter Pro-Q 4']; n = len(r.calls)
+        self.assertEqual(e['version'], pc.PROQ4_RECIPE.version)
+        self.assertTrue(pc.PROQ4_RECIPE.version)
+        bumped = dataclasses.replace(pc.PROQ4_RECIPE, version='proq4-test-v9')
+        e2 = pc.calibrate_all(self.root, [bumped], plugin_paths=self.paths, runner=r,
+                              host=self.host)['FabFilter Pro-Q 4']
+        self.assertGreater(len(r.calls), n)           # same identity, new version -> recalibrated
+        self.assertEqual(e2['version'], 'proq4-test-v9')
+        n = len(r.calls)
+        pc.calibrate_all(self.root, [bumped], plugin_paths=self.paths, runner=r, host=self.host)
+        self.assertEqual(len(r.calls), n)             # same version -> cached
+
     def test_timeout_needs_attention_and_continues(self):
         other = pc.Recipe(plugin_name='Other', params={}, probe=lambda *a, **k: {},
                           response=lambda *a, **k: {}, passes=lambda r: True)

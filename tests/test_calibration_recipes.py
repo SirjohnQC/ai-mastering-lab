@@ -13,7 +13,7 @@ from mastering_lab import plugin_calibration as pc
 SHIFT = 100   # fake indices differ from the real ones: settings must come from names
 
 SATURN_NAMES = ['Mix', 'Output Gain', 'Num Active Bands', 'Band 1 Style', 'Band 1 Drive',
-                'Band 1 Mix', 'Band 1 Crossover Frequency', 'Band 2 Mix']
+                'Band 1 Mix', 'Band 1 Crossover Frequency', 'Band 2 Mix', 'Band 1 Level', 'Band 2 Level']
 PROC_NAMES = ['Style', 'Threshold', 'Ratio', 'Knee', 'Attack', 'Release', 'Auto Gain', 'Dry Gain']
 PRODS_NAMES = ['Mode', 'Threshold', 'Range', 'High-Pass Frequency']
 PROG_NAMES = ['Threshold', 'Ratio', 'Range', 'Style', 'Attack', 'Release']
@@ -32,7 +32,7 @@ def params_for(names):
 def saturn_text(name, v):
     if name == 'Band 1 Style':
         return {0.222: 'Warm Tape', 0.037: 'Clean Tube'}.get(round(v, 3), 'Hard Tube')
-    if name == 'Output Gain': return f'{(v - 0.5) * 72:.2f} dB'
+    if name in ('Output Gain', 'Band 1 Level', 'Band 2 Level'): return f'{(v - 0.5) * 72:.2f} dB'
     if name == 'Num Active Bands': return str(int(round(v * 5)) + 1)
     if name == 'Band 1 Crossover Frequency': return f'{40 * 450 ** v:.2f} Hz'
     return f'{v * 100:.1f}%'
@@ -108,6 +108,36 @@ class RecipeTests(unittest.TestCase):
         self.assertAlmostEqual(low[idx['Num Active Bands']], 0.2)
         self.assertAlmostEqual(40 * 450 ** low[idx['Band 1 Crossover Frequency']], 200, delta=1)
         self.assertEqual(low[idx['Band 2 Mix']], 0.0)
+
+    def test_saturn_low_mode_compensates_band1_level(self):
+        e = self.calibrate(cr.SATURN2_RECIPE, FakeSaturn(self.table))
+        self.assertEqual(e['status'], 'ready', e)
+        idx, resp = e['parameters'], e['response']
+        self.assertLessEqual(abs(resp['low_check_db']), cr.SAT_LOW_TOLERANCE_DB)
+        resp['tube']['gain_db'] = [3.0] * 5                 # plugin's wet band is 3 dB hot
+        resp['low_band_gain_db'] = 1.0                      # and lifts the band above the split by 1 dB
+        low = dict(cr.SATURN2_RECIPE.settings_for(
+            {'style': 'tube', 'drive': 1.2, 'mix': 0.5, 'band': 'low', 'split_hz': 200}, e))
+        x = cr._sat_signal()
+        want = cr._rms_ratio_db(cr.st.saturate(x, cr.SR, 'tube', 1.2, 1.0)[cr.SR // 4:], x[cr.SR // 4:]) - 3.0
+        self.assertAlmostEqual((low[idx['Band 1 Level']] - 0.5) * 72, want, places=3)
+        self.assertAlmostEqual((low[idx['Band 2 Level']] - 0.5) * 72, -1.0, places=3)
+        self.assertAlmostEqual(low[idx['Output Gain']], 0.5)
+        full = dict(cr.SATURN2_RECIPE.settings_for({'style': 'tube', 'drive': 1.2, 'mix': 0.5}, e))
+        self.assertEqual(full[idx['Band 1 Level']], 0.5)
+
+    def test_saturn_low_band_mismatch_not_ready(self):
+        class Hot(FakeSaturn):                              # boosts lows only in low-band mode
+            def __call__(self, exe, cmd, *, plugin, **kw):
+                out = super().__call__(exe, cmd, plugin=plugin, **kw)
+                sets = dict(kw.get('parameter_changes') or [])
+                if cmd == 'render' and sets.get(SHIFT + 2) == 0.2:
+                    y, sr = sf.read(str(kw['output_file']), always_2d=True)
+                    sf.write(str(kw['output_file']), y * 10 ** (3 / 20), sr, subtype='FLOAT')
+                return out
+        e = self.calibrate(cr.SATURN2_RECIPE, Hot(self.table))
+        self.assertEqual(e['status'], 'needs_attention')
+        self.assertIn('low band', e['reason'])
 
     def test_saturn_response_failure_not_ready(self):
         e = self.calibrate(cr.SATURN2_RECIPE, FakeSaturn(self.table, fail_render=True))

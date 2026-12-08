@@ -144,11 +144,13 @@ def _need_threshold(action):
 # ---- Saturn 2 -----------------------------------------------------------------
 _SAT = {'mix': 'Mix', 'output': 'Output Gain', 'bands': 'Num Active Bands', 'style': 'Band 1 Style',
         'drive': 'Band 1 Drive', 'band_mix': 'Band 1 Mix', 'crossover': 'Band 1 Crossover Frequency',
-        'band2_mix': 'Band 2 Mix'}
+        'band2_mix': 'Band 2 Mix', 'band1_level': 'Band 1 Level', 'band2_level': 'Band 2 Level'}
 SATURN_STYLE = {'tape': (0.2222222238779068, 'Warm Tape'), 'tube': (0.0370370373129845, 'Clean Tube')}
 SAT_DRIVES = (0.0, 0.25, 0.5, 0.75, 1.0)
 SAT_REFERENCE = {'tape': (0.5, 0.6), 'tube': (1.2,)}   # rule defaults that must be reachable
 SAT_TOLERANCE_DB = 3.0
+SAT_LOW_TOLERANCE_DB = 1.0      # low-band mode: 50-200 Hz level change, plugin vs stand-in
+SAT_LOW_CHECK = {'style': 'tube', 'drive': 1.2, 'mix': 0.5, 'band': 'low', 'split_hz': 200}
 
 
 def saturn_gain_normalized(db): return _clip(0.5 + db / 72.0)
@@ -159,6 +161,28 @@ def crossover_normalized(hz): return _clip(math.log(hz / 40.0) / math.log(450.0)
 def _sat_signal():
     x = _tone(200, -12); x.flags.writeable = False
     return x
+
+
+@functools.lru_cache(maxsize=1)
+def _low_pink():
+    """2 s of pink noise at -20 dBFS RMS, low-passed at 400 Hz (seeded)."""
+    n = 2 * SR
+    F = np.fft.rfft(np.random.default_rng(7).standard_normal(n))
+    f = np.fft.rfftfreq(n, 1 / SR)
+    F[0] = 0; F[1:] /= np.sqrt(f[1:]); F[f > 400] = 0
+    p = np.fft.irfft(F, n)
+    p *= 10 ** (-20 / 20) / np.sqrt(np.mean(p ** 2))
+    x = np.stack([p, p], 1); x.flags.writeable = False
+    return x
+
+
+def low_band_change_db(y, x, lo=50.0, hi=200.0):
+    """Level change of y re x in lo..hi Hz, dB (first channel)."""
+    f = np.fft.rfftfreq(len(x), 1 / SR)
+    band = (f >= lo) & (f <= hi)
+    py = np.abs(np.fft.rfft(y[:len(x), 0]))[band] ** 2
+    px = np.abs(np.fft.rfft(x[:, 0]))[band] ** 2
+    return float(10 * np.log10(max(py.sum(), 1e-30) / max(px.sum(), 1e-30)))
 
 
 def harmonics_db(y):
@@ -181,7 +205,9 @@ def _sat_build(runner, host, plugin, workdir, idx):
           {'index': idx['bands'], 'value': 0.2, 'want': 2, 'kind': 'q'},
           {'index': idx['crossover'], 'value': crossover_normalized(200), 'want': 200, 'kind': 'hz'},
           {'index': idx['mix'], 'value': 1.0, 'want': 100, 'kind': 'q'},
-          {'index': idx['band2_mix'], 'value': 0.0, 'want': 0.0, 'kind': 'db'}]
+          {'index': idx['band2_mix'], 'value': 0.0, 'want': 0.0, 'kind': 'db'},
+          {'index': idx['band1_level'], 'value': saturn_gain_normalized(-6.0), 'want': -6.0, 'kind': 'db'},
+          {'index': idx['band2_level'], 'value': 0.5, 'want': 0.0, 'kind': 'db'}]
     c2 = [{'index': idx['style'], 'value': tube[0], 'want': tube[1], 'kind': 'text'}]
     cases1, e1 = _verified(runner, host, plugin, workdir, c1)
     cases2, e2 = _verified(runner, host, plugin, workdir, c2)
@@ -206,6 +232,13 @@ def _sat_measure(runner, host, plugin, workdir, idx, maps):
         (idx['mix'], 1.0), (idx['band_mix'], 1.0), (idx['band2_mix'], 0.0),
         (idx['style'], SATURN_STYLE['tube'][0]), (idx['drive'], 0.5)])
     out['low_band_gain_db'] = _rms_ratio_db(y[SR // 4:], hi[SR // 4:])
+    # low-band check: the rule default rendered with the settings we would use, vs the stand-in
+    a = SAT_LOW_CHECK
+    sets = _sat_settings(a, {'parameters': {_SAT[r]: i for r, i in idx.items()}, 'response': out})
+    lo = np.array(_low_pink())
+    y, _ = _render(runner, host, plugin, workdir, lo, sets)
+    ref = st.saturate_low(lo, SR, a['split_hz'], a['style'], a['drive'], a['mix'])
+    out['low_check_db'] = low_band_change_db(y, lo) - low_band_change_db(ref, lo)
     return out
 
 
@@ -221,6 +254,9 @@ def _sat_problem(resp):
                 return f'Saturn 2 {style}: stand-in harmonics {want:.1f} dB at drive {d} out of reach'
     if abs(float(resp.get('low_band_gain_db', 99))) > 6:
         return 'Saturn 2 low-band mode changes the level above the split by more than 6 dB'
+    d = float(resp.get('low_check_db', 99))
+    if abs(d) > SAT_LOW_TOLERANCE_DB:
+        return f'Saturn 2 low band is {d:+.1f} dB off the stand-in at 50-200 Hz (limit {SAT_LOW_TOLERANCE_DB:g} dB)'
     return None
 
 
@@ -230,23 +266,31 @@ def _sat_settings(action, calibration):
     t = resp[style]
     knob = _match(t['drive'], t['h23_db'], standin_harmonics_db(style, drive))
     v = {_SAT['mix']: mix, _SAT['band_mix']: 1.0, _SAT['style']: SATURN_STYLE[style][0], _SAT['drive']: knob}
+    wet_db = float(np.interp(knob, t['drive'], t['gain_db']))       # plugin's wet gain at this knob
+    x = _sat_signal()
     if action.get('band') == 'low':
-        g = 10 ** (float(resp.get('low_band_gain_db', 0.0)) / 20)
-        out_db = -_db(abs((1 - mix) + mix * g))
+        # Band 1 (below the split) is fully wet, so its level makes the plugin's wet gain equal the
+        # stand-in's; Band 2 (above, mix 0) cancels its own measured lift. The global Mix then blends dry
+        # exactly like the stand-in; Output Gain stays at 0 dB.
+        std_wet = _rms_ratio_db(st.saturate(x, SR, style, drive, 1.0)[SR // 4:], x[SR // 4:])
+        lift = float(resp.get('low_band_gain_db', 0.0))
         v.update({_SAT['bands']: 0.2, _SAT['crossover']: crossover_normalized(float(action.get('split_hz') or 200)),
-                  _SAT['band2_mix']: 0.0})
+                  _SAT['band2_mix']: 0.0,
+                  _SAT['band1_level']: saturn_gain_normalized(max(-12.0, min(12.0, std_wet - wet_db))),
+                  _SAT['band2_level']: saturn_gain_normalized(max(-6.0, min(6.0, -lift))),
+                  _SAT['output']: 0.5})
     else:
-        g = 10 ** (float(np.interp(knob, t['drive'], t['gain_db'])) / 20)
-        x = _sat_signal()
+        g = 10 ** (wet_db / 20)
         std = _rms_ratio_db(st.saturate(x, SR, style, drive, mix)[SR // 4:], x[SR // 4:])
         out_db = std - _db(abs((1 - mix) + mix * g))
-        v[_SAT['bands']] = 0.0
-    v[_SAT['output']] = saturn_gain_normalized(max(-6.0, min(6.0, out_db)))
+        v.update({_SAT['bands']: 0.0, _SAT['band1_level']: 0.5, _SAT['band2_level']: 0.5,
+                  _SAT['output']: saturn_gain_normalized(max(-6.0, min(6.0, out_db)))})
     return _sets(idx, v)
 
 
 SATURN2_RECIPE = Recipe('FabFilter Saturn 2', dict(_SAT), _probe_with(_SAT, _sat_build),
-                        _response_with(_sat_measure, _sat_problem), _passes_with(_sat_problem), _sat_settings)
+                        _response_with(_sat_measure, _sat_problem), _passes_with(_sat_problem), _sat_settings,
+                        version='saturn2-v2')
 
 
 # ---- Pro-C 3 ----------------------------------------------------------------
@@ -326,7 +370,8 @@ def _proc_settings(action, calibration):
 
 
 PROC3_RECIPE = Recipe('FabFilter Pro-C 3', dict(_PROC), _probe_with(_PROC, _proc_build),
-                      _response_with(_proc_measure, _proc_problem), _passes_with(_proc_problem), _proc_settings)
+                      _response_with(_proc_measure, _proc_problem), _passes_with(_proc_problem), _proc_settings,
+                      version='proc3-v1')
 
 
 # ---- Pro-G (downward expander) ----------------------------------------------
@@ -413,7 +458,8 @@ def _prog_settings(action, calibration):
 
 
 PROG_RECIPE = Recipe('FabFilter Pro-G', dict(_PROG), _probe_with(_PROG, _prog_build),
-                     _response_with(_prog_measure, _prog_problem), _passes_with(_prog_problem), _prog_settings)
+                     _response_with(_prog_measure, _prog_problem), _passes_with(_prog_problem), _prog_settings,
+                      version='prog-v1')
 
 
 # ---- Pro-DS (lead-vocal de-ess only) ------------------------------------------
@@ -505,6 +551,7 @@ def _prods_settings(action, calibration):
 
 
 PRODS_RECIPE = Recipe('FabFilter Pro-DS', dict(_PRODS), _probe_with(_PRODS, _prods_build),
-                      _response_with(_prods_measure, _prods_problem), _passes_with(_prods_problem), _prods_settings)
+                      _response_with(_prods_measure, _prods_problem), _passes_with(_prods_problem), _prods_settings,
+                      version='prods-v1')
 
 ALL_RECIPES = [PROQ4_RECIPE, SATURN2_RECIPE, PROC3_RECIPE, PRODS_RECIPE, PROG_RECIPE]

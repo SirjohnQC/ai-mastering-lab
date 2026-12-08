@@ -34,6 +34,8 @@ class Recipe:
     response: Callable
     passes: Callable
     settings_for: Callable | None = None   # Task 6 fills it
+    version: str = ''                      # bump when the recipe's measurements/mapping change;
+                                           # a cached entry with another version is recalibrated
     # NOTE: calibrate_all calls probe(runner, host, plugin, workdir, inspect=<inspect dict>)
     # (inspect passed as a keyword) so recipes need not run inspect again.
 
@@ -202,7 +204,8 @@ def _proq4_passes(result: dict) -> bool:
     return True
 
 
-PROQ4_RECIPE = Recipe('FabFilter Pro-Q 4', dict(_PROQ4_PARAMS), _proq4_probe, _proq4_response, _proq4_passes)
+PROQ4_RECIPE = Recipe('FabFilter Pro-Q 4', dict(_PROQ4_PARAMS), _proq4_probe, _proq4_response, _proq4_passes,
+                      version='proq4-v1')
 
 
 # ---- driver -----------------------------------------------------------------
@@ -212,7 +215,8 @@ def _stopped(stop) -> bool:
 
 
 def _calibrate_one(recipe: Recipe, path: str, root, runner, host, timeout_s) -> dict:
-    entry = {'status': 'needs_attention', 'identity': None, 'maps': None, 'response': None, 'reason': ''}
+    entry = {'status': 'needs_attention', 'identity': None, 'maps': None, 'response': None, 'reason': '',
+             'version': recipe.version}
     try:
         entry['identity'] = plugin_identity(path)
         def timed(exe, cmd, **kw):
@@ -266,6 +270,7 @@ def _calibrate_all(root, recipes, plugin_paths, runner, host, timeout_s, progres
                 old = cache.get(name)
                 try:
                     same = (isinstance(old, dict) and old.get('status') == 'ready'
+                            and old.get('version', '') == recipe.version
                             and old.get('identity') == plugin_identity(path))
                 except OSError:
                     same = False
