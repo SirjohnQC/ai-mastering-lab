@@ -229,7 +229,9 @@ def _calibrate_one(recipe: Recipe, path: str, root, runner, host, timeout_s) -> 
         if recipe.passes({'maps': entry['maps'], 'response': entry['response']}):
             entry['status'] = 'ready'
         else:
-            entry['reason'] = 'Parameter readback did not match the expected mapping'
+            why = next((d['error'] for d in (entry['response'], entry['maps'])
+                        if isinstance(d, dict) and d.get('error')), None)
+            entry['reason'] = str(why) if why else 'Parameter readback did not match the expected mapping'
     except Exception as exc:  # timeouts, OS errors, host/JSON errors: never take the app down
         entry['status'] = 'needs_attention'
         entry['reason'] = (f'timeout after {timeout_s}s (plugin hung or shows a dialog)'

@@ -15,6 +15,7 @@ from pathlib import Path
 import shutil
 
 from .auto_master import _measure, _probe_wav
+from .saturation_curves import _shape  # noqa: F401  (re-exported; curves live there)
 from .album_tonal_preview import (
     _metrics, _render, LOUDNESS_TOLERANCE_LU,
     MAX_COMPENSATION_DB, TP_CEILING_DBTP,
@@ -39,22 +40,6 @@ def validate_settings(style, drive, mix):
             or not math.isfinite(mix) or not 0.0<mix<=MAX_MIX):
         raise ValueError('Wet mix must be above zero and no more than 40%.')
     return style,float(drive),float(mix)
-
-
-def _shape(x, style, drive):
-    import numpy as np
-    if style == 'tape':
-        # Symmetric tanh: soft saturation with comparatively few upper partials.
-        y=np.tanh(x*(1.0+.8*drive))
-        return y/np.tanh(1.0+.8*drive)
-    if style == 'tube':
-        # Mild asymmetric curve generates some even-harmonic content.
-        shift=0.14*drive
-        gain=1.0+drive
-        return (np.tanh(gain*(x+shift))-np.tanh(gain*shift))/gain
-    # Cubic continuous soft knee. Avoid hard clipping discontinuity.
-    z=np.clip(x*(1.0+.65*drive),-1.0,1.0)
-    return z-z**3/3
 
 
 def process_saturation_wav(source, destination, *, style, drive, mix):
