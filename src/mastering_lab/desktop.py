@@ -103,6 +103,9 @@ class MainWindow(QMainWindow):
         plugin_menu=self.menuBar().addMenu('Plugins')
         configure=plugin_menu.addAction('Configure installed VST3 plugins…')
         configure.triggered.connect(self.open_plugin_setup)
+        plugin_menu.addAction('Check plugins again').triggered.connect(self.start_plugin_check)
+        self._plugin_check_worker=None
+        self.plugin_check_status=QLabel('')
         self.workspace=QTabWidget();self.setCentralWidget(self.workspace)
         body=QWidget();self._mastering_page=body;self.workspace.addTab(body,'MASTERING  |  Stereo')
         main=QVBoxLayout(body);main.setSpacing(12)
@@ -201,6 +204,33 @@ class MainWindow(QMainWindow):
         self.refresh_files()
         self.refresh_mastering_actions()
         self.workspace_changed(self.workspace.currentIndex())
+
+    def start_plugin_check(self):
+        """Check the FabFilter plugins off the GUI thread: once at startup, once per menu press.
+        calibrate_all re-probes anything not ready and skips unchanged ready plugins."""
+        from .plugin_check_worker import PluginCheckWorker
+        if self._plugin_check_worker is not None and self._plugin_check_worker.isRunning():
+            self.statusBar().showMessage(self._plugin_text(
+                'Une vérification des plugins est déjà en cours…', 'A plugin check is already running…'), 6000)
+            return
+        worker=PluginCheckWorker(self.root, self)
+        worker.progress.connect(self.plugin_check_status.setText)
+        worker.finished_check.connect(self._plugin_check_done)
+        self._plugin_check_worker=worker
+        self.plugin_check_status.setText(self._plugin_text(
+            'Vérification de vos plugins…', 'Checking your plugins…'))
+        worker.start()
+
+    @staticmethod
+    def _plugin_text(fr, en):
+        from .ui_language import get_language
+        return en if get_language()=='en' else fr
+
+    def _plugin_check_done(self, statuses):
+        from .plugin_check_worker import status_text
+        fr,en=status_text(statuses or {})
+        self.plugin_check_status.setText(self._plugin_text(fr,en))
+        self.plugin_check_status.setToolTip(self.plugin_check_status.text())
 
     def start_ollama_check(self):
         """Verify/start local Ollama outside Qt's GUI thread (at most one attempt)."""
@@ -791,6 +821,8 @@ class MainWindow(QMainWindow):
             self.last_position=self.ab.position_ms
 
     def closeEvent(self,event):
+        from .plugin_check_worker import shutdown_worker
+        shutdown_worker(self._plugin_check_worker)
         self.learning.shutdown()
         self.auto_studio.shutdown()
         self.stem_plus.shutdown()
@@ -845,4 +877,6 @@ def main(root:Path|None=None)->int:
         'color:#7ee3ad;' if live_preflight['ready'] else 'color:#ffcb7d;')
     win.statusBar().addPermanentWidget(win.live_engine_status,1)
     QTimer.singleShot(0, win.start_ollama_check)
+    win.statusBar().addPermanentWidget(win.plugin_check_status)
+    QTimer.singleShot(1500, win.start_plugin_check)
     return app.exec()
