@@ -117,7 +117,10 @@ def _printed(res) -> bool:
 
 
 def _parts(config, names, sources, prints):
-    """(vocal, rest, rate) summed from the files the mix uses, with each track's gain and pan."""
+    """(vocal, rest, rate) summed from the files the mix uses, with each track's gain and pan.
+
+    None when there is no vocal, or when the stems' sample rates differ (no honest sum then;
+    the mixer refuses that folder anyway). Mono stems go through the mixer's own _stereo."""
     from .stem_mixer import _stereo
     vocal = rest = None
     rate = None
@@ -125,6 +128,8 @@ def _parts(config, names, sources, prints):
         if t.get('mute'):
             continue
         x, sr = sf.read(str(prints.get(name) or sources[name]), dtype='float32', always_2d=True)
+        if rate is not None and sr != rate:
+            return None
         rate = rate or sr
         y = _stereo(x[:, :2], float(t.get('gain_db', 0)), float(t.get('pan', 0))).astype('float32')
         is_vocal = group_of_role(role_of(t)) == 'vocals'

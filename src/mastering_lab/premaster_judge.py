@@ -13,7 +13,8 @@ from scipy import signal
 from .premaster_measure import CENTRES
 
 # ---- thresholds (recorded in the report) ----------------------------------------
-NOTCH_MIN_FALL_DB = 3.0          # the targeted ring's prominence must fall at least this much
+NOTCH_MIN_FALL_DB = 3.0          # the targeted ring's prominence must fall min(this, ...
+NOTCH_DEPTH_SHARE = 0.8          # ... this share of the notch's own depth) (ruling R16)
 LOW_CUT_MIN_FALL_DB = 3.0        # energy below the low cut must fall at least this much
 HIGH_CUT_MIN_FALL_DB = 6.0       # bass bleed (bands >= 1.25 x cut) must fall at least this much
 HIGH_CUT_FROM = 1.25             # high_cut judged on bands >= 1.25 x its frequency (1 kHz -> 1.25 kHz)
@@ -23,6 +24,7 @@ RING_TOLERANCE = 0.03            # rings within 3 % (or 6 Hz) are the same ring
 WIDTH_MIN_HZ = 250.0
 WIDTH_MAX_MONO_LOSS_DB = 1.0
 REAL_BAND_REL_DB = -30.0        # as premaster_measure: bands below this (vs the loudest) hold nothing real
+SILENT_MIX_DB = -120.0           # a mix peaking below this is silence
 PEAK_RISE_DB = 3.0               # whole mix: after peak above before peak + this (pre-match) fails
 
 FAMILY = {'level': 'level', 'low_cut': 'cut', 'high_cut': 'cut', 'notch': 'notch',
@@ -60,6 +62,17 @@ def _hz(v):
     return f'{v / 1000:g} kHz' if v >= 1000 else f'{v:g} Hz'
 
 
+def notch_need_db(fix) -> float:
+    """How far the ring must fall: min(3 dB, 0.8 x the notch depth).
+
+    Depth is gain_db for a static `notch`, range_db for `notch_dynamic` (premaster_rules)."""
+    p = fix.get('params') or {}
+    depth = p.get('range_db') if fix.get('action') == 'notch_dynamic' else p.get('gain_db')
+    if depth is None:
+        return NOTCH_MIN_FALL_DB
+    return round(min(NOTCH_MIN_FALL_DB, NOTCH_DEPTH_SHARE * abs(float(depth))), 3)
+
+
 def _check_notch(before, after, fix):
     hz = float(fix['params']['hz'])
     was = _prominence(before.get('resonances'), hz)
@@ -67,10 +80,11 @@ def _check_notch(before, after, fix):
     if was is None or now is None:          # not measurable before, or gone below detection after
         return None
     fell = was - now
-    if fell >= NOTCH_MIN_FALL_DB:
+    need = notch_need_db(fix)
+    if fell >= need:
         return None
-    return (f'The ring at {hz:g} Hz only fell {fell:.1f} dB (needs {NOTCH_MIN_FALL_DB:g} dB).',
-            f'La resonance a {hz:g} Hz n\'a baisse que de {fell:.1f} dB (il faut {NOTCH_MIN_FALL_DB:g} dB).')
+    return (f'The ring at {hz:g} Hz only fell {fell:.1f} dB (needs {need:g} dB).',
+            f'La resonance a {hz:g} Hz n\'a baisse que de {fell:.1f} dB (il faut {need:g} dB).')
 
 
 def _check_cut(before, after, fix):
@@ -234,17 +248,21 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
                 reasons.append(f"new spectrum warning: {f.get('code')}" + (f' at {hz:g} Hz' if hz else ''))
     pb = before_peak_db if before_peak_db is not None else _peak_db(before_wav)
     pa = after_peak_db if after_peak_db is not None else _peak_db(after_wav)
-    if pa > pb + PEAK_RISE_DB:
+    if pa <= SILENT_MIX_DB < pb:
+        reasons.append('the pre-master silences the whole mix')
+    elif pa > pb + PEAK_RISE_DB:
         reasons.append(f'peak rose {pa - pb:.1f} dB (limit {PEAK_RISE_DB:g} dB)')
     return {'ok': not reasons, 'reasons': reasons, 'notes': notes,
             'clarity_before': cb, 'clarity_after': ca,
             'peak_before_db': round(pb, 2), 'peak_after_db': round(pa, 2),
             'thresholds': {'clarity_drop_db': margin, 'peak_rise_db': PEAK_RISE_DB,
+                           'silent_mix_db': SILENT_MIX_DB,
                            'clarity_systems': list(CLARITY_SYSTEMS)}}
 
 
 def stem_thresholds() -> dict:
-    return {'notch_min_fall_db': NOTCH_MIN_FALL_DB, 'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB,
+    return {'notch_min_fall_db': NOTCH_MIN_FALL_DB, 'notch_depth_share': NOTCH_DEPTH_SHARE,
+            'notch_need_db': f'min({NOTCH_MIN_FALL_DB:g}, {NOTCH_DEPTH_SHARE:g} x notch depth)', 'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB,
             'high_cut_min_fall_db': HIGH_CUT_MIN_FALL_DB, 'high_cut_from': HIGH_CUT_FROM,
             'cut_unmeasurable_below_rel_db': REAL_BAND_REL_DB,
             'clip_dbfs': CLIP_DBFS, 'new_resonance_db': NEW_RESONANCE_DB,

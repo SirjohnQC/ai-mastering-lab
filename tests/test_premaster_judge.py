@@ -49,6 +49,39 @@ def test_notch_dropped_when_ring_barely_moves():
     assert d['family'] == 'notch' and '744' in d['reason_en'] and d['reason_fr']
 
 
+# R16: the ring must fall min(3 dB, 0.8 x the notch's own depth).
+def test_static_notch_2_5db_kept_on_2_1db_fall():
+    res = judge_stem(_measure(resonances=[[990, 14.0]]), _measure(resonances=[[990, 11.9]]),
+                     [_fix('notch', 'notch', hz=990, gain_db=-2.5, q=8)])
+    assert res['keep'] == ['notch'] and res['drop'] == []
+
+
+def test_static_notch_2_5db_dropped_on_1db_fall():
+    res = judge_stem(_measure(resonances=[[990, 14.0]]), _measure(resonances=[[990, 13.0]]),
+                     [_fix('notch', 'notch', hz=990, gain_db=-2.5, q=8)])
+    (d,) = res['drop']
+    assert d['family'] == 'notch' and 'needs 2 dB' in d['reason_en'] and 'il faut 2 dB' in d['reason_fr']
+
+
+def test_dynamic_notch_4db_kept_on_3db_fall():
+    res = judge_stem(_measure(resonances=[[744, 14.0]]), _measure(resonances=[[744, 11.0]]),
+                     [_fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30)])
+    assert res['keep'] == ['notch']
+
+
+def test_dynamic_notch_4db_dropped_below_3db_fall():
+    res = judge_stem(_measure(resonances=[[744, 14.0]]), _measure(resonances=[[744, 11.3]]),
+                     [_fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30)])
+    assert [d['family'] for d in res['drop']] == ['notch'] and 'needs 3 dB' in res['drop'][0]['reason_en']
+
+
+def test_stem_thresholds_record_the_notch_rule():
+    from mastering_lab.premaster_judge import stem_thresholds
+    t = stem_thresholds()
+    assert t['notch_min_fall_db'] == 3.0 and t['notch_depth_share'] == 0.8
+    assert 'notch depth' in t['notch_need_db']
+
+
 # ---- cut: energy below the low cut must fall >= 3 dB -----------------------------
 def test_low_cut_kept_when_energy_below_falls():
     before = _measure()
@@ -220,6 +253,11 @@ def test_mix_new_warn_finding_fails_but_known_one_does_not():
 def test_mix_peak_jump_over_3db_fails():
     assert _mix_judge(_clar(6), _clar(6), before_peak=-6.0, after_peak=-2.5)['ok'] is False
     assert _mix_judge(_clar(6), _clar(6), before_peak=-6.0, after_peak=-3.5)['ok'] is True
+
+
+def test_mix_silenced_by_premaster_fails():
+    assert _mix_judge(_clar(None, None, None), _clar(None, None, None),
+                      before_peak=-6.0, after_peak=-240.0)['ok'] is False
 
 
 def test_mix_missing_clarity_is_not_a_failure():

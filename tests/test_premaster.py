@@ -300,3 +300,73 @@ def test_progress_messages(song):
     msgs = []
     _run(song, progress=msgs.append)
     assert msgs and all(isinstance(m, str) for m in msgs)
+
+
+# ---- R18: a folder that isn't the Suno layout -----------------------------------------
+@pytest.fixture()
+def odd_song(tmp_path):
+    folder = tmp_path / 'odd'
+    folder.mkdir()
+    sr = 44100
+    n = int(sr * SECONDS)
+    t = np.arange(n) / sr
+    rng = np.random.default_rng(3)
+    mono = 0.2 * np.sin(2 * np.pi * 330 * t) + 0.03 * rng.standard_normal(n)
+    sf.write(folder / 'Stem 3.wav', mono.astype('float32'), sr, subtype='PCM_16')      # mono
+    pad = 0.1 * rng.standard_normal((n, 2))
+    sf.write(folder / 'Zorblax take 2.wav', pad.astype('float32'), sr, subtype='PCM_24')
+    root = tmp_path / 'root'
+    root.mkdir()
+    return {'folder': folder, 'root': root, 'target': tmp_path / 'target', 'config': _config(folder)}
+
+
+def fake_mix_any_rate(folder, config, output, prepared=None):
+    prepared = prepared or {}
+    total, rate = None, None
+    for i, track in enumerate(config['tracks']):
+        src = prepared.get(str(i)) if track.get('eq') else None
+        x, sr = sf.read(src or track['file'], dtype='float64', always_2d=True)
+        rate = rate or sr
+        if x.shape[1] == 1:
+            x = np.repeat(x, 2, axis=1)
+        total = x if total is None else total + x[:len(total)]
+    peak = float(np.abs(total).max())
+    scale = min(1.0, 10 ** (-3 / 20) / peak) if peak else 1.0
+    sf.write(str(output), total * scale, rate, subtype='PCM_24')
+    return {'pre_safety_peak_dbfs': 20 * np.log10(max(peak, 1e-12))}
+
+
+def test_odd_folder_two_unknown_stems_44k_mono(odd_song):
+    prepared, report = run_premaster(odd_song['config'], odd_song['folder'], odd_song['target'],
+                                     root=odd_song['root'], hermes=False, runner=fake_runner,
+                                     render_mix_fn=fake_mix_any_rate)
+    assert report['mode'] == 'full', report.get('error')
+    assert {s['role'] for s in report['stems'].values()} == {'fx_other'}
+    assert len(prepared) == 2
+    for i, path in prepared.items():
+        src = sf.info(odd_song['config']['tracks'][int(i)]['file'])
+        got = sf.info(path)
+        assert (got.frames, got.samplerate, got.channels) == (src.frames, src.samplerate, src.channels)
+    assert sf.info(odd_song['folder'] / 'Stem 3.wav').channels == 1
+    assert sf.info(report['after_wav']).samplerate == 44100
+    assert report['mix_judge']['full']['clarity_before'] == {'car': None, 'phone': None, 'earbuds': None}
+
+
+def test_odd_folder_all_muted_is_rejected_not_crashed(odd_song):
+    # Hermes mutes every stem: the mix judge must refuse a silent After, not crash on it.
+    prepared, report = run_premaster(odd_song['config'], odd_song['folder'], odd_song['target'],
+                                     root=odd_song['root'], ask=ask_all_yes, runner=fake_runner,
+                                     render_mix_fn=fake_mix_any_rate)
+    assert 'error' not in report, report.get('error')
+    assert report['mode'] == 'none' and prepared == {}
+    assert any('silence' in r for r in report['mix_judge']['full']['reasons'])
+
+
+def test_parts_skips_clarity_when_rates_differ(tmp_path):
+    from mastering_lab.premaster import _parts
+    sf.write(tmp_path / 'Lead Vocals.wav', np.zeros((4800, 1), dtype='float32'), 48000)
+    sf.write(tmp_path / 'Bass.wav', np.zeros((4410, 2), dtype='float32'), 44100)
+    cfg = _config(tmp_path)
+    names = [Path(t['file']).stem for t in cfg['tracks']]
+    sources = {n: Path(t['file']) for n, t in zip(names, cfg['tracks'])}
+    assert _parts(cfg, names, sources, {}) is None
