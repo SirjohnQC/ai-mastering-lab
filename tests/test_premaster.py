@@ -1,0 +1,302 @@
+"""Task 9: run_premaster orchestrator, with synthetic stems, a fake runner, a fake Hermes
+and a fake mixer. No host, no plugins, no Ollama, no real songs."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from mastering_lab import premaster
+from mastering_lab.premaster import run_premaster, signature_for
+from mastering_lab.premaster_rules import RULES_VERSION
+
+SR = 48000
+SECONDS = 2.5
+
+
+_SHARED = ('mastering_lab.stem_mixer', 'mastering_lab.auto_mix_candidates', 'mastering_lab.auto_master')
+
+
+@pytest.fixture(autouse=True)
+def real_modules(monkeypatch):
+    """test_album_candidates puts stand-in modules into sys.modules at import time, for the
+    whole session. Use the real ones here; monkeypatch puts the stand-ins back afterwards."""
+    import importlib
+    import sys
+    import mastering_lab
+    for name in _SHARED:
+        mod = sys.modules.get(name)
+        if mod is not None and getattr(mod, '__file__', None) is None:
+            monkeypatch.delitem(sys.modules, name)
+            short = name.rsplit('.', 1)[1]
+            if hasattr(mastering_lab, short):
+                monkeypatch.delattr(mastering_lab, short)
+            importlib.import_module(name)
+
+
+def _write(folder, name, audio):
+    sf.write(folder / f'{name}.wav', audio.astype('float32'), SR, subtype='FLOAT')
+
+
+@pytest.fixture()
+def song(tmp_path):
+    folder = tmp_path / 'stems'
+    folder.mkdir()
+    n = int(SR * SECONDS)
+    t = np.arange(n) / SR
+    rng = np.random.default_rng(7)
+    # Lead vocal: mono, a voiced harmonic tone with a strong 744 Hz ring.
+    env = 0.6 + 0.4 * np.sin(2 * np.pi * 2 * t) ** 2
+    voice = sum(np.sin(2 * np.pi * 220 * k * t) / k for k in range(1, 12)) * 0.05
+    voice = voice + rng.standard_normal(n) * 0.01 + 0.08 * np.sin(2 * np.pi * 744 * t)
+    _write(folder, 'Lead Vocals', (voice * env)[:, None])
+    # Bass: band-limited low noise (30-300 Hz), pulsing, plus some broadband bleed.
+    from scipy import signal
+    sos = signal.butter(2, [30, 300], 'bandpass', fs=SR, output='sos')
+    bass = signal.sosfilt(sos, rng.standard_normal(n)) * 0.5 * (0.5 + 0.5 * np.abs(np.sin(2 * np.pi * 1.5 * t)))
+    bass = bass + 0.01 * rng.standard_normal(n)
+    _write(folder, 'Bass', np.column_stack([bass, bass]))
+    # Unknown stem: quiet noise.
+    other = 0.05 * rng.standard_normal((n, 2))
+    _write(folder, 'Stem 3', other)
+    root = tmp_path / 'root'
+    root.mkdir()
+    return {'folder': folder, 'root': root, 'target': tmp_path / 'target',
+            'config': _config(folder)}
+
+
+def _config(folder):
+    # Built here, not with stem_mixer.config_template: test_album_candidates replaces that
+    # function at import time for the whole session.
+    files = sorted(folder.glob('*.wav'), key=lambda p: p.name.casefold())
+    return {'schema_version': 1, 'tracks': [
+        {'file': str(p.resolve()), 'category': 'vocals' if 'Vocal' in p.stem else 'other',
+         'gain_db': 0.0, 'pan': 0.0, 'mute': False, 'eq': False} for p in files]}
+
+
+def fake_runner(*a, **k):
+    raise AssertionError('no real host in tests: every slot must be a stand-in')
+
+
+def ask_all_yes(payload):
+    ids = payload['required_ids']
+    return {'decisions': {i: {'apply': True, 'strength': 1.0, 'reason': f'fine {i}'} for i in ids},
+            'answers': {q['id']: q['choices'][0] for q in payload['questions']}}
+
+
+def fake_mix(folder, config, output, prepared=None):
+    prepared = prepared or {}
+    total = None
+    for i, track in enumerate(config['tracks']):
+        if track.get('mute'):
+            continue
+        src = prepared.get(str(i)) if track.get('eq') else None
+        x, sr = sf.read(src or track['file'], dtype='float64', always_2d=True)
+        if x.shape[1] == 1:
+            x = np.repeat(x, 2, axis=1)
+        x = x * 10 ** (float(track.get('gain_db', 0)) / 20)
+        total = x if total is None else total + x[:len(total)]
+    peak = float(np.abs(total).max())
+    scale = min(1.0, 10 ** (-3 / 20) / peak)
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(output), total * scale, SR, subtype='PCM_24')
+    return {'status': 'ok', 'output': str(output), 'pre_safety_peak_dbfs': 20 * np.log10(peak),
+            'global_safety_gain_db': 20 * np.log10(scale)}
+
+
+def _run(song, **kw):
+    kw.setdefault('ask', ask_all_yes)
+    kw.setdefault('runner', fake_runner)
+    kw.setdefault('render_mix_fn', fake_mix)
+    return run_premaster(song['config'], song['folder'], song['target'], root=song['root'], **kw)
+
+
+def _index(song, name):
+    return next(str(i) for i, t in enumerate(song['config']['tracks']) if Path(t['file']).stem == name)
+
+
+def test_full_run_prints_every_stem_aligned(song):
+    prepared, report = _run(song)
+    assert report['mode'] == 'full', report.get('error')
+    assert report['version'] == RULES_VERSION and report['enabled'] is True
+    assert set(prepared) == {_index(song, n) for n in ('Lead Vocals', 'Bass', 'Stem 3')}
+    premaster_dir = (song['target'] / 'premaster').resolve()
+    for i, path in prepared.items():
+        src = sf.info(song['config']['tracks'][int(i)]['file'])
+        got = sf.info(path)
+        assert Path(path).resolve().parent == premaster_dir
+        assert (got.frames, got.samplerate, got.channels) == (src.frames, src.samplerate, src.channels)
+    assert set(report['stems']) == {'Lead Vocals', 'Bass', 'Stem 3'}
+    lead = report['stems']['Lead Vocals']
+    assert lead['role'] == 'lead_vocal'
+    assert any(a['action'] == 'low_cut' for a in lead['applied'])
+    assert all(a['real'] is False for s in report['stems'].values() for a in s['applied'])
+    assert lead['hermes_reasons'] and all(r.startswith('fine ') for r in lead['hermes_reasons'].values())
+    assert report['hermes']['mode'] == 'hermes'
+    for key in ('before_wav', 'after_wav'):
+        p = Path(report[key])
+        assert p.is_file() and p.resolve().parent == premaster_dir
+    assert report['mix_judge']['full']['ok'] is True
+    assert isinstance(report['seconds'], float) and report['signature']
+    json.dumps(report)      # stored on the result: must be JSON-safe
+
+
+def test_before_after_are_loudness_matched_and_peak_safe(song):
+    import pyloudnorm as pyln
+    _, report = _run(song)
+    a, _ = sf.read(report['before_wav'], always_2d=True)
+    b, _ = sf.read(report['after_wav'], always_2d=True)
+    meter = pyln.Meter(SR)
+    assert abs(meter.integrated_loudness(a) - meter.integrated_loudness(b)) < 0.1
+    assert 20 * np.log10(max(np.abs(a).max(), np.abs(b).max())) <= -0.99
+
+
+def test_sources_are_never_modified(song):
+    before = {p.name: p.read_bytes() for p in song['folder'].iterdir()}
+    _run(song)
+    assert {p.name: p.read_bytes() for p in song['folder'].iterdir()} == before
+
+
+def test_mix_judge_failure_falls_back_to_safe_subset(song, monkeypatch):
+    calls = []
+    real = premaster.judge_mix
+
+    def judge(before, after, settings, **kw):
+        calls.append(after)
+        res = real(before, after, settings, **kw)
+        if len(calls) == 1:
+            return {**res, 'ok': False, 'reasons': ['car: vocal clarity fell 4.0 dB']}
+        return res
+    monkeypatch.setattr(premaster, 'judge_mix', judge)
+    prepared, report = _run(song)
+    assert report['mode'] == 'safe_subset', report.get('error')
+    assert len(calls) == 2
+    safe = {'cut', 'notch', 'deharsh'}
+    for s in report['stems'].values():
+        assert {a['family'] for a in s['applied']} <= safe
+    assert report['mix_judge']['full']['ok'] is False and report['mix_judge']['safe_subset']['ok'] is True
+    assert prepared and Path(report['after_wav']).is_file()
+
+
+def test_mix_judge_failing_twice_gives_no_premaster(song, monkeypatch):
+    monkeypatch.setattr(premaster, 'judge_mix',
+                        lambda *a, **k: {'ok': False, 'reasons': ['peak'], 'thresholds': {}})
+    prepared, report = _run(song)
+    assert report['mode'] == 'none' and prepared == {}
+    assert 'error' not in report
+    assert report['mix_judge']['safe_subset']['ok'] is False
+
+
+def test_render_failure_fails_closed(song, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError('host exploded')
+    monkeypatch.setattr(premaster, 'render_all', boom)
+    prepared, report = _run(song)
+    assert prepared == {}
+    assert report == {'enabled': True, 'mode': 'none', 'error': 'RuntimeError: host exploded'}
+
+
+def test_owner_saturation_replaces_premaster_saturation(song):
+    seen = []
+
+    def ask(payload):
+        seen.extend(c['action'] for s in payload['stems'].values() for c in s['candidates']
+                    if 'Bass' in payload['stems'])
+        return ask_all_yes(payload)
+    prepared, report = _run(song, ask=ask, owner_saturation={'Bass'})
+    assert report['mode'] == 'full', report.get('error')
+    assert 'saturation' not in seen and seen       # Hermes never saw it
+    assert all(a['action'] != 'saturation' for a in report['stems']['Bass']['applied'])
+
+
+def test_owner_saturation_accepts_source_paths(song):
+    bass = next(t['file'] for t in song['config']['tracks'] if Path(t['file']).stem == 'Bass')
+    _, report = _run(song, owner_saturation={bass})
+    assert all(a['action'] != 'saturation' for a in report['stems']['Bass']['applied'])
+
+
+def test_hermes_off_uses_rule_defaults(song):
+    def never(payload):
+        raise AssertionError('Hermes is off')
+    _, report = _run(song, hermes=False, ask=never)
+    assert report['mode'] == 'full'
+    assert report['hermes']['mode'] == 'fallback' and report['hermes']['reason'] == 'Hermes off'
+    assert all(s['hermes_reasons'] == {} for s in report['stems'].values())
+
+
+def test_judge_drop_rerenders_without_dropped_family(song, monkeypatch):
+    def judge(before, after, fixes):
+        fams = list(dict.fromkeys(f['family'] for f in fixes))
+        drop = [f for f in fams if f == 'cut']
+        return {'keep': [f for f in fams if f not in drop],
+                'drop': [{'family': f, 'reason_en': 'did nothing', 'reason_fr': 'rien'} for f in drop]}
+    monkeypatch.setattr(premaster, 'judge_stem', judge)
+    prepared, report = _run(song)
+    assert report['mode'] == 'full', report.get('error')
+    for s in report['stems'].values():
+        assert all(a['family'] != 'cut' for a in s['applied'])
+    bass = report['stems']['Bass']
+    assert [d['family'] for d in bass['dropped']] == ['cut']
+    assert bass['dropped'][0]['reason_en'] == 'did nothing'
+
+
+def test_deesser_stems_lists_sources_with_vocal_deess(song):
+    _, report = _run(song)
+    lead = next(t['file'] for t in song['config']['tracks'] if Path(t['file']).stem == 'Lead Vocals')
+    applied = [a['action'] for a in report['stems']['Lead Vocals']['applied']]
+    assert 'deharsh_dynamic' in applied            # the 7 kHz vocal de-ess
+    assert report['deesser_stems'] == [str(Path(lead).resolve())]
+
+
+def test_deesser_stems_empty_when_hermes_declines_deess(song):
+    def ask(payload):
+        ans = ask_all_yes(payload)
+        for cid, d in ans['decisions'].items():
+            if ':deharsh_dynamic:' in cid:
+                d['apply'] = False
+        return ans
+    _, report = _run(song, ask=ask)
+    assert report['deesser_stems'] == []
+
+
+def test_second_run_reuses_cached_prints(song):
+    first, _ = _run(song)
+    stamps = {i: Path(p).stat().st_mtime_ns for i, p in first.items()}
+    second, report = _run(song)
+    assert second == first and report['mode'] == 'full'
+    assert {i: Path(p).stat().st_mtime_ns for i, p in second.items()} == stamps
+
+
+def test_signature_for_matches_report_signature(song):
+    _, report = _run(song)
+    assert signature_for(song['folder'], song['root'], hermes=True) == report['signature']
+    _, off = _run(song, hermes=False)
+    assert signature_for(song['folder'], song['root'], hermes=False) == off['signature']
+    assert off['signature'] != report['signature']
+
+
+def test_signature_changes_with_calibration_and_sources(song):
+    base = signature_for(song['folder'], song['root'])
+    cal = song['root'] / 'settings' / 'plugin_calibration.json'
+    cal.parent.mkdir(parents=True, exist_ok=True)
+    cal.write_text(json.dumps({'FabFilter Saturn 2': {'status': 'ready', 'version': 'x',
+                                                      'identity': {'path': 'p', 'sha256': 'abc'}}}))
+    with_cal = signature_for(song['folder'], song['root'])
+    assert with_cal != base
+    sf.write(song['folder'] / 'Bass.wav', np.zeros((SR, 2), dtype='float32'), SR)
+    assert signature_for(song['folder'], song['root']) != with_cal
+
+
+def test_stop_set_gives_no_premaster(song):
+    import threading
+    stop = threading.Event()
+    stop.set()
+    prepared, report = _run(song, stop=stop)
+    assert prepared == {} and report['mode'] == 'none' and 'error' in report
+
+
+def test_progress_messages(song):
+    msgs = []
+    _run(song, progress=msgs.append)
+    assert msgs and all(isinstance(m, str) for m in msgs)

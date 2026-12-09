@@ -1,0 +1,398 @@
+"""AI pre-master orchestrator: roles -> measure -> rule candidates -> Hermes decides -> render
+prints -> judge per stem and per mix -> loudness-matched Before/After.
+
+Fail closed: any error returns no prints and mode 'none'; a pre-master failure never fails
+the song. Sources are only read; prints and the Before/After wavs live under
+<target_dir>/premaster/.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+
+from .premaster_hermes import decide
+from .premaster_judge import judge_mix, judge_stem, mono_fold_loss, stem_thresholds
+from .premaster_measure import measure_song, measure_stem
+from .premaster_render import (PRO_C, PRO_DS, PRO_G, PRO_Q, PRODS_MIN_HZ, SATURN, fixes_for,
+                               render_all)
+from .premaster_roles import group_of_role, role_of
+from .premaster_rules import RULES_VERSION, candidates_for, open_questions
+
+SAFE_FAMILIES = ('cut', 'notch', 'deharsh')
+CALIBRATED_PLUGINS = (PRO_Q, SATURN, PRO_C, PRO_DS, PRO_G)
+MATCH_PEAK_DBFS = -1.0          # Before/After: both stay at or below this sample peak
+MATCH_MAX_LUFS = -14.0          # ... and never louder than this (as the spike)
+
+
+# ---- signature (shared by the report and can_reuse_master) ------------------------------
+def _stem_sources(folder) -> str:
+    from .album_stem_pipeline import source_signature
+    try:
+        return source_signature(folder, 'stems')
+    except (ValueError, OSError):
+        return 'none'
+
+
+def _signature(folder, root, hermes) -> str:
+    from .plugin_calibration import status_for
+    cal = {}
+    for name in CALIBRATED_PLUGINS:
+        e = status_for(root, name)
+        cal[name] = None if e is None else {k: e.get(k) for k in ('identity', 'version', 'status')}
+    ident = {'rules': RULES_VERSION, 'calibration': cal, 'stems': _stem_sources(folder),
+             'hermes': bool(hermes)}
+    raw = json.dumps(ident, sort_keys=True, ensure_ascii=False, default=str).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def signature_for(folder: Path, root: Path, *, hermes: bool = True) -> str:
+    """The report's `signature`, computed without running anything (for can_reuse_master)."""
+    return _signature(Path(folder).resolve(), root, hermes)
+
+
+# ---- helpers ------------------------------------------------------------------------------
+class _Stopped(RuntimeError):
+    pass
+
+
+def _check_stop(stop):
+    if stop is not None and stop.is_set():
+        raise _Stopped('cancelled')
+
+
+def _say(progress, text):
+    if progress:
+        try:
+            progress(text)
+        except Exception:
+            pass
+
+
+def _stem_names(tracks) -> list:
+    names, seen = [], set()
+    for i, t in enumerate(tracks):
+        n = Path(str(t['file'])).stem
+        if n in seen:
+            n = f'{n} ({i})'
+        seen.add(n)
+        names.append(n)
+    return names
+
+
+def _is_owner(name, path, owner) -> bool:
+    if not owner:
+        return False
+    """owner_saturation may hold stem names or source paths (stem_saturation keys)."""
+    keys = {str(k) for k in owner}
+    if name in keys:
+        return True
+    target = str(Path(path).resolve()).casefold()
+    return any(str(Path(k).resolve()).casefold() == target for k in keys)
+
+
+def _load_settings(root) -> dict:
+    from .learning_simulate import DEFAULT_SETTINGS, load_settings
+    try:
+        return load_settings(root)
+    except (ValueError, OSError):
+        return copy.deepcopy(DEFAULT_SETTINGS)
+
+
+def _drop_families(plan, dropped):
+    return {s: [f for f in fs if f['family'] not in dropped.get(s, ())] for s, fs in plan.items()}
+
+
+def _safe(plan):
+    return {s: [f for f in fs if f['family'] in SAFE_FAMILIES] for s, fs in plan.items()}
+
+
+def _printed(res) -> bool:
+    return bool(res) and not res.get('untouched') and bool(res.get('applied'))
+
+
+def _parts(config, names, sources, prints):
+    """(vocal, rest, rate) summed from the files the mix uses, with each track's gain and pan."""
+    from .stem_mixer import _stereo
+    vocal = rest = None
+    rate = None
+    for t, name in zip(config['tracks'], names):
+        if t.get('mute'):
+            continue
+        x, sr = sf.read(str(prints.get(name) or sources[name]), dtype='float32', always_2d=True)
+        rate = rate or sr
+        y = _stereo(x[:, :2], float(t.get('gain_db', 0)), float(t.get('pan', 0))).astype('float32')
+        is_vocal = group_of_role(role_of(t)) == 'vocals'
+        acc = vocal if is_vocal else rest
+        if acc is None:
+            acc = y
+        else:
+            n = max(len(acc), len(y))
+            acc = np.pad(acc, ((0, n - len(acc)), (0, 0))) + np.pad(y, ((0, n - len(y)), (0, 0)))
+        if is_vocal:
+            vocal = acc
+        else:
+            rest = acc
+    if vocal is None or rate is None:
+        return None
+    if rest is None:
+        rest = np.zeros_like(vocal)
+    n = max(len(vocal), len(rest))
+    return (np.pad(vocal, ((0, n - len(vocal)), (0, 0))), np.pad(rest, ((0, n - len(rest)), (0, 0))), rate)
+
+
+def _render_mix(fn, folder, config, names, prints, out):
+    cfg = copy.deepcopy(config)
+    prepared = {}
+    for i, (t, name) in enumerate(zip(cfg['tracks'], names)):
+        t['eq'] = False
+        t['fx_chain'] = []
+        if name in prints:
+            prepared[str(i)] = prints[name]
+            t['eq'] = True
+    report = fn(folder, cfg, out, prepared=prepared) if prepared else fn(folder, cfg, out)
+    if not Path(out).is_file():
+        raise RuntimeError(f'mixer produced no {Path(out).name}')
+    return report or {}
+
+
+def write_matched(before_raw, after_raw, before_out, after_out) -> dict:
+    """Loudness-match two mixes (pyloudnorm) to a common target, both <= -1 dBFS sample peak."""
+    import pyloudnorm as pyln
+    a, sr = sf.read(str(before_raw), dtype='float64', always_2d=True)
+    b, sr_b = sf.read(str(after_raw), dtype='float64', always_2d=True)
+    if sr != sr_b:
+        raise ValueError('Before and After mixes have different sample rates')
+    meter = pyln.Meter(sr)
+    pk = lambda m: 20 * np.log10(max(float(np.abs(m).max()) if m.size else 0.0, 1e-12))
+    la, lb = meter.integrated_loudness(a), meter.integrated_loudness(b)
+    if not (np.isfinite(la) and np.isfinite(lb)):
+        raise ValueError('Before/After mix is silent; nothing to loudness-match')
+    target = min(MATCH_MAX_LUFS, la + (MATCH_PEAK_DBFS - pk(a)), lb + (MATCH_PEAK_DBFS - pk(b)))
+    ga, gb = target - la, target - lb
+    for x, g, out in ((a, ga, before_out), (b, gb, after_out)):
+        partial = Path(out).with_name(Path(out).stem + '.partial.wav')
+        try:
+            sf.write(str(partial), x * 10 ** (g / 20), sr, subtype='PCM_24')
+            partial.replace(out)
+        finally:
+            partial.unlink(missing_ok=True)
+    return {'matched_lufs': round(float(target), 2), 'before_gain_db': round(float(ga), 2),
+            'after_gain_db': round(float(gb), 2)}
+
+
+def _fixes_index(plan):
+    return {f['id']: f for fs in plan.values() for f in fs}
+
+
+def _applied_entries(res, index):
+    out = []
+    for a in res.get('applied') or []:
+        f = index.get(a.get('id'), {})
+        out.append({**a, 'family': f.get('family'), 'role': f.get('role'),
+                    'reason_en': f.get('why_en'), 'reason_fr': f.get('why_fr')})
+    return out
+
+
+def _is_deess(entry) -> bool:
+    if entry.get('action') != 'deharsh_dynamic':
+        return False
+    if entry.get('plugin') == PRO_DS:
+        return True
+    try:
+        return float((entry.get('params') or {}).get('hz')) >= PRODS_MIN_HZ
+    except (TypeError, ValueError):
+        return False
+
+
+# ---- the run ---------------------------------------------------------------------------------
+def run_premaster(config: dict, folder: Path, target_dir: Path, *, root: Path, hermes=True, ask=None,
+                  runner=None, render_mix_fn=None, stop=None, progress=None,
+                  owner_saturation=frozenset()) -> tuple:
+    """(prepared {track index: print path}, report). Never raises."""
+    try:
+        return _run(config, folder, target_dir, root=root, hermes=hermes, ask=ask, runner=runner,
+                    render_mix_fn=render_mix_fn, stop=stop, progress=progress,
+                    owner_saturation=owner_saturation)
+    except Exception as exc:
+        return {}, {'enabled': True, 'mode': 'none', 'error': f'{type(exc).__name__}: {exc}'}
+
+
+def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn, stop, progress,
+         owner_saturation):
+    start = time.monotonic()
+    folder = Path(folder).resolve()
+    out_dir = (Path(target_dir) / 'premaster').resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    signature = _signature(folder, root, hermes)
+    tracks = config['tracks']
+    names = _stem_names(tracks)
+    sources = {n: Path(str(t['file'])).resolve() for n, t in zip(names, tracks)}
+    roles = {n: role_of(t) for n, t in zip(names, tracks)}
+    render_kw = {'root': root}
+    if runner is not None:
+        render_kw['runner'] = runner
+
+    _check_stop(stop)
+    _say(progress, f'{folder.name}: pre-master, measuring {len(names)} stems')
+    song = measure_song(sources)
+    measures = song['stems']
+    song_ctx = {**song, 'paths': {n: str(p) for n, p in sources.items()}}
+
+    candidates = []
+    for n in names:
+        cands = candidates_for(n, roles[n], measures[n], song_ctx)
+        if _is_owner(n, sources[n], owner_saturation):
+            cands = [c for c in cands if c['action'] != 'saturation']       # spec §12.3
+        candidates += cands
+    questions = open_questions(candidates)
+
+    _check_stop(stop)
+    _say(progress, f'{folder.name}: pre-master, ' + ('Hermes decides' if hermes else 'rule defaults'))
+    decisions, hermes_report = decide(candidates, questions, measures, ask=ask, enabled=bool(hermes))
+
+    _check_stop(stop)
+    _say(progress, f'{folder.name}: pre-master, rendering stem prints')
+    plan = fixes_for(candidates, decisions)
+    index = _fixes_index(plan)
+    results = render_all(sources, plan, out_dir, **render_kw)
+
+    # ---- per-stem judge: drop families that didn't do their job, re-render once ----
+    _check_stop(stop)
+    dropped = {}
+    judged = {}
+    for n in names:
+        res = results.get(n) or {}
+        if not _printed(res):
+            continue
+        after = measure_stem(res['out'])
+        before = dict(measures[n])
+        applied_fixes = [index[a['id']] for a in res['applied'] if a.get('id') in index]
+        if any(f['family'] == 'width' for f in applied_fixes):
+            before['mono_fold_loss_db'] = mono_fold_loss(sources[n])
+            after['mono_fold_loss_db'] = mono_fold_loss(res['out'])
+        verdict = judge_stem(before, after, applied_fixes)
+        judged[n] = verdict
+        if verdict['drop']:
+            dropped[n] = [d['family'] for d in verdict['drop']]
+    if dropped:
+        _say(progress, f'{folder.name}: pre-master, re-rendering {len(dropped)} stem(s) without dropped fixes')
+        plan = _drop_families(plan, dropped)
+        # Full stem dict keeps each print's stem-<index> name; stems not re-planned come back
+        # 'no fixes' at no cost and are ignored here.
+        again = render_all(sources, {n: plan[n] for n in dropped if n in plan}, out_dir, **render_kw)
+        for n in dropped:
+            res = again.get(n) or {}
+            results[n] = res if _printed(res) else {'out': str(sources[n]), 'applied': [],
+                                                   'failed': res.get('failed') or [], 'untouched': True,
+                                                   'reason': res.get('reason') or 'nothing left to apply'}
+
+    # ---- whole mix: balanced premix before/after, then safe subset, then none ----
+    from .auto_mix_candidates import candidate_configs
+    from .stem_mixer import render_mix
+    mix_fn = render_mix_fn or render_mix
+    balanced = candidate_configs(config)['balanced']
+    settings = _load_settings(root)
+    prints = {n: r['out'] for n, r in results.items() if _printed(r)}
+
+    _check_stop(stop)
+    _say(progress, f'{folder.name}: pre-master, checking the whole mix')
+    raw_before, raw_after, raw_safe = (out_dir / 'mix-before-raw.wav', out_dir / 'mix-after-raw.wav',
+                                       out_dir / 'mix-safe-raw.wav')
+    rep_before = _render_mix(mix_fn, folder, balanced, names, {}, raw_before)
+    parts_before = _parts(balanced, names, sources, {})
+    mode, final_raw, mix_judge = 'none', None, {}
+
+    from .premaster_judge import clarity
+    from .spectrum_check import scan_spectrum
+    memo = {}
+
+    def clarity_once(parts, s):         # the Before side is measured once, not per check
+        if parts is parts_before:
+            if 'clarity' not in memo:
+                memo['clarity'] = clarity(parts, s)
+            return memo['clarity']
+        return clarity(parts, s)
+
+    def scan_once(path, spectrum):
+        if str(path) == str(raw_before):
+            if 'scan' not in memo:
+                memo['scan'] = scan_spectrum(path, spectrum)
+            return memo['scan']
+        return scan_spectrum(path, spectrum)
+
+    def check(raw, chosen):
+        rep = _render_mix(mix_fn, folder, balanced, names, chosen, raw)
+        return judge_mix(str(raw_before), str(raw), settings,
+                         before_parts=parts_before, after_parts=_parts(balanced, names, sources, chosen),
+                         before_peak_db=rep_before.get('pre_safety_peak_dbfs'),
+                         after_peak_db=rep.get('pre_safety_peak_dbfs'),
+                         clarity_fn=clarity_once, scan_fn=scan_once)
+
+    if prints:
+        mix_judge['full'] = check(raw_after, prints)
+        if mix_judge['full']['ok']:
+            mode, final_raw = 'full', raw_after
+        else:
+            _check_stop(stop)
+            _say(progress, f'{folder.name}: pre-master, retrying with EQ cuts only')
+            safe_plan = _safe(plan)
+            safe = render_all(sources, safe_plan, out_dir, **render_kw)
+            safe_prints = {n: r['out'] for n, r in safe.items() if _printed(r)}
+            if safe_prints:
+                mix_judge['safe_subset'] = check(raw_safe, safe_prints)
+                if mix_judge['safe_subset']['ok']:
+                    mode, final_raw, results, prints = 'safe_subset', raw_safe, safe, safe_prints
+            else:
+                mix_judge['safe_subset'] = {'ok': False, 'reasons': ['no safe fixes to print']}
+    if mode == 'none':
+        results, prints = {}, {}
+
+    before_wav = after_wav = None
+    match = None
+    if final_raw is not None:
+        before_wav, after_wav = out_dir / 'before.wav', out_dir / 'after.wav'
+        match = write_matched(raw_before, final_raw, before_wav, after_wav)
+
+    # ---- report --------------------------------------------------------------------
+    fallback_stems = hermes_report.get('fallback_stems') or {}
+    hermes_used = hermes_report.get('mode') in ('hermes', 'partial')
+    stems_report, deesser = {}, []
+    for n in names:
+        res = results.get(n) or {}
+        applied = _applied_entries(res, index) if _printed(res) else []
+        stem_ids = [c['id'] for c in candidates if c['stem'] == n]
+        reasons = ({cid: decisions[cid]['reason'] for cid in stem_ids if cid in decisions}
+                   if hermes_used and n not in fallback_stems else {})
+        stems_report[n] = {'role': roles[n], 'applied': applied,
+                           'dropped': (judged.get(n) or {}).get('drop', []),
+                           'failed': res.get('failed') or [], 'hermes_reasons': reasons}
+        if any(_is_deess(a) for a in applied):
+            deesser.append(str(sources[n]))
+    prepared = {str(i): prints[n] for i, n in enumerate(names) if n in prints}
+    report = {
+        'version': RULES_VERSION, 'enabled': True, 'mode': mode,
+        'hermes': {**hermes_report, 'enabled': bool(hermes)},
+        'stems': stems_report,
+        'mix_judge': {**mix_judge, 'stem_thresholds': stem_thresholds()},
+        'before_wav': str(before_wav) if before_wav else None,
+        'after_wav': str(after_wav) if after_wav else None,
+        'loudness_match': match,
+        'deesser_stems': deesser,
+        'signature': signature,
+        'seconds': round(float(time.monotonic() - start), 2),
+    }
+    return prepared, json.loads(json.dumps(report, default=_jsonable))
+
+
+def _jsonable(v):
+    if isinstance(v, (np.floating, np.integer)):
+        return v.item()
+    if isinstance(v, (set, frozenset, tuple)):
+        return list(v)
+    return str(v)
