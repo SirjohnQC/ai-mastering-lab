@@ -306,7 +306,8 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         render_kw['runner'] = runner
 
     settings = _load_settings(root)
-    run_cache = out_dir / f'run-{_run_key(signature, config, owner_saturation, settings)}.json'
+    run_key = _run_key(signature, config, owner_saturation, settings)
+    run_cache = out_dir / f'run-{run_key}.json'
     _check_stop(stop)
     hit = _read_run(run_cache)
     if hit is not None:
@@ -432,7 +433,9 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     before_wav = after_wav = None
     match = None
     if final_raw is not None:
-        before_wav, after_wav = out_dir / 'before.wav', out_dir / 'after.wav'
+        # Named by run key: another run (other gains, Hermes, owner saturation) in this folder
+        # must never overwrite the audio a cached report points at.
+        before_wav, after_wav = out_dir / f'before-{run_key}.wav', out_dir / f'after-{run_key}.wav'
         match = write_matched(raw_before, final_raw, before_wav, after_wav)
 
     # ---- report --------------------------------------------------------------------

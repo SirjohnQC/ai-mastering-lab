@@ -478,3 +478,42 @@ def test_render_fallback_is_not_cached(song, monkeypatch):
     _, rep = _run(song)
     assert rep['mode'] == 'full'
     assert not list((song['target'] / 'premaster').glob('run-*.json'))
+
+
+def _counting(monkeypatch):
+    calls = []
+    real = premaster.measure_song
+    monkeypatch.setattr(premaster, 'measure_song', lambda p: calls.append(1) or real(p))
+    return calls
+
+
+def test_run_cache_a_b_a_keeps_each_runs_own_before_after(song, monkeypatch):
+    # A, then B (different gain) in the same folder, then A again from the cache: A's report
+    # must still point at A's Before/After audio, not B's.
+    _, rep_a = _run(song)
+    audio_a = {k: Path(rep_a[k]).read_bytes() for k in ('before_wav', 'after_wav')}
+    song['config']['tracks'][1]['gain_db'] = -6.0
+    _, rep_b = _run(song)
+    assert rep_b['before_wav'] != rep_a['before_wav'] and rep_b['after_wav'] != rep_a['after_wav']
+    song['config']['tracks'][1]['gain_db'] = 0.0
+    calls = _counting(monkeypatch)
+    _, again = _run(song)
+    assert not calls and again == rep_a
+    assert {k: Path(again[k]).read_bytes() for k in ('before_wav', 'after_wav')} == audio_a
+
+
+@pytest.mark.parametrize('field,value', [('gain_db', -3.0), ('pan', 0.4), ('mute', True)])
+def test_run_cache_invalidated_by_track_change(song, monkeypatch, field, value):
+    _run(song)
+    target = next(t for t in song['config']['tracks'] if Path(t['file']).stem == 'Stem 3')
+    target[field] = value
+    calls = _counting(monkeypatch)
+    _run(song)
+    assert calls
+
+
+def test_run_cache_invalidated_by_hermes_flag(song, monkeypatch):
+    _run(song)
+    calls = _counting(monkeypatch)
+    _, rep = _run(song, hermes=False)
+    assert calls and rep['hermes']['enabled'] is False
