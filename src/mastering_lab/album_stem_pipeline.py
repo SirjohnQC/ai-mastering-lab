@@ -34,7 +34,9 @@ def source_signature(path: str | Path, kind: str) -> str:
     return hashlib.sha256(json.dumps(pieces, ensure_ascii=False).encode('utf-8')).hexdigest()
 
 
-def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=False, auto_cleanup=False) -> bool:
+def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=False, auto_cleanup=False,
+                     premaster: bool = False, premaster_signature: str | None = None) -> bool:
+    """`premaster_signature` is `premaster.signature_for(folder, root)`, computed by the caller."""
     result = row.get('result') or {}
     if row.get('force_reproduce'):
         return False
@@ -63,6 +65,12 @@ def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=Fa
         if (result.get('album_stem_de_sizzle') or {}) != (row.get('stem_de_sizzle') or {}):
             return False
         if saved_sat!=requested_sat:
+            return False
+        # The AI pre-master switch and its rules/calibration/source signature.
+        if bool((result.get('album_premaster') or {}).get('enabled')) != bool(premaster):
+            return False
+        if premaster and (premaster_signature is None
+                          or result.get('album_premaster_signature') != premaster_signature):
             return False
         # Masters made before the vocal/rest prints existed re-render once.
         vocal_status = result.get('album_vocal_status')
@@ -226,11 +234,14 @@ def render_stem_prints(folder, mix_config, prepared, target_dir, selected_report
 
 
 def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
-                       render_mix_fn=None, master_fn=None, ai_decider=None, selection_fn=None, reference_path=None, external_reference_wav=None, stem_saturation=None, de_sizzle=None, auto_cleanup=False) -> dict:
+                       render_mix_fn=None, master_fn=None, ai_decider=None, selection_fn=None, reference_path=None, external_reference_wav=None, stem_saturation=None, de_sizzle=None, auto_cleanup=False,
+                       premaster: bool = False, premaster_fn=None, root=None) -> dict:
     """Render dry A/B/C, select with bounded Hermes and master chosen candidate.
 
     No originals / saved stem configuration are modified. Cancellation between
     candidates is checked; the underlying mixer is not block-cancellable yet.
+    With `premaster`, the AI pre-master prints (premaster.run_premaster) become
+    the stem inputs; the owner's saturation and de-sizzle apply on top of them.
     """
     from .stem_mixer import config_template, render_mix
     from .auto_mix_candidates import VARIANTS
@@ -250,23 +261,49 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
     for track in config['tracks']:
         track['eq'] = False
         track['fx_chain'] = []
-    automatic = {}
-    if auto_cleanup:
-        from .de_sizzle import auto_stem_sizzle
-
-        automatic = auto_stem_sizzle(config, de_sizzle or {}, stop=stop, progress=progress)
-    repairs = {**automatic, **(de_sizzle or {})}
-    if progress:
-        progress(f'{folder.name} : préparation des corrections')
     saturation_settings=validated_selections(config,stem_saturation)
     saturation_signature=selection_signature(saturation_settings)
     signature = source_signature(folder, 'stems')
     output_dir = Path(output_dir).resolve()
     target_dir = output_dir / 'premixes' / (folder.name + '-' + hashlib.sha256(str(folder).encode()).hexdigest()[:10])
     target_dir.mkdir(parents=True, exist_ok=True)
-    prepared, saturation_report=prepare_selected_stems(
-        config,saturation_settings,target_dir/'saturated_stems',stop=stop
+    premaster_prepared = {}
+    premaster_report = {'enabled': False}
+    if premaster:
+        if premaster_fn is None:
+            from .premaster import run_premaster as premaster_fn
+        # Owner saturation wins: the pre-master drops its own saturation on those
+        # stems and the owner's is applied to the print below (spec §12.3).
+        import copy
+
+        premaster_prepared, premaster_report = premaster_fn(
+            copy.deepcopy(config), folder, target_dir,
+            root=Path(root) if root is not None else Path(__file__).resolve().parents[2],
+            stop=stop, progress=progress, owner_saturation=frozenset(saturation_settings))
+        if stop is not None and stop.is_set():
+            raise MasteringCancelled('Pré-master IA annulé.')
+        premaster_report = premaster_report or {'enabled': True, 'mode': 'none'}
+        premaster_prepared = dict(premaster_prepared or {})
+        # Mode 'none' (failure, cancel, nothing kept) or no prints: the song goes on
+        # exactly as without the pre-master; only the report is kept for the UI.
+        if premaster_report.get('mode') == 'none' or not premaster_prepared:
+            premaster_prepared = {}
+    deessed = set(premaster_report.get('deesser_stems') or ()) if premaster_prepared else set()
+    automatic = {}
+    if auto_cleanup:
+        from .de_sizzle import auto_stem_sizzle
+
+        automatic = auto_stem_sizzle(config, de_sizzle or {}, stop=stop, progress=progress,
+                                     skip=deessed)
+    repairs = {**automatic, **(de_sizzle or {})}
+    if progress:
+        progress(f'{folder.name} : préparation des corrections')
+    prepared = dict(premaster_prepared)
+    saturated, saturation_report=prepare_selected_stems(
+        config,saturation_settings,target_dir/'saturated_stems',stop=stop,
+        **({'sources': premaster_prepared} if premaster_prepared else {})
     )
+    prepared.update(saturated)
     if repairs:
         from .de_sizzle import prepare_de_sizzle
 
@@ -288,10 +325,14 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
         out = target_dir / f'{name}.wav'
         mix_config=mixes[name]
         if prepared:
+            # Work on copies so the decider's / saved track dicts stay untouched.
+            mix_config = mixes[name] = {**mix_config, 'tracks': [dict(t) for t in mix_config['tracks']]}
             for key in prepared:
                 track = mix_config['tracks'][int(key)]
                 track['eq'] = True
                 track['fx_chain'] = []
+                if key in premaster_prepared:
+                    track['fx_chain'].append({'kind': 'ai_premaster'})
                 if track['file'] in (saturation_settings or {}):
                     track['fx_chain'].append({'kind': 'approved_stem_saturation'})
                 if track['file'] in (de_sizzle or {}):
@@ -356,6 +397,8 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
         'album_stem_de_sizzle': de_sizzle or {},
         'album_auto_cleanup_enabled': auto_cleanup,
         'album_auto_de_sizzle': automatic,
+        'album_premaster': premaster_report,
+        'album_premaster_signature': premaster_report.get('signature') if premaster else None,
         'album_external_reference_path': str(external_reference_wav) if external_reference_wav else None,
         'album_external_reference_signature': source_signature(external_reference_wav, 'stereo') if external_reference_wav else None,
         'album_reference_library_path': str(reference_path) if reference_path else None,
@@ -377,6 +420,7 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
         'stem_saturation':saturation_report,
         'stem_de_sizzle': de_sizzle or {},
         'auto_de_sizzle': automatic,
+        'premaster': premaster_report,
         'ai_selection': selection_report,
     }, ensure_ascii=False, indent=2, default=str), encoding='utf-8')
     result['album_candidates_manifest'] = str(manifest)

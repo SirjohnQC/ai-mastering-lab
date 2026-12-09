@@ -68,13 +68,16 @@ def auto_sizzle_passages(path, *, stop=None):
     return eligible[:3]
 
 
-def auto_stem_sizzle(config, manual, *, stop=None, progress=None):
+def auto_stem_sizzle(config, manual, *, skip=frozenset(), stop=None, progress=None):
+    """Scan vocals and cymbals for sizzle. Sources in `skip` (e.g. stems the AI
+    pre-master already de-essed) are left alone."""
     from .auto_mix_candidates import _group
 
+    skipped = {str(Path(s).resolve()).casefold() for s in skip}
     selected = {}
     for track in config['tracks']:
         source = track['file']
-        if source in manual:
+        if source in manual or str(Path(source).resolve()).casefold() in skipped:
             continue
         name = Path(source).stem.casefold()
         if _group(track) != 'vocals' and not any(label in name for label in

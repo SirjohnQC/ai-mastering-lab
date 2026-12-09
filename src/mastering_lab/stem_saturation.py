@@ -64,11 +64,13 @@ def selection_signature(selections):
     return hashlib.sha256(raw).hexdigest()
 
 
-def prepare_selected_stems(config, selections, dest, *, stop=None, processor=None):
+def prepare_selected_stems(config, selections, dest, *, stop=None, processor=None, sources=None):
     """Create one locally cached wet print per approved stem, once per album job.
 
     Existing source file always remains untouched. Mixer consumes the aligned
     printed WAVs through its explicit prepared map, not by matching filenames.
+    `sources` ({track index: path}, e.g. AI pre-master prints) replaces the
+    processor input for those tracks; the input's size/mtime join the cache key.
     """
     from .album_saturation_preview import process_saturation_wav
     import soundfile as sf
@@ -90,17 +92,24 @@ def prepare_selected_stems(config, selections, dest, *, stop=None, processor=Non
             from .auto_master import MasteringCancelled
             raise MasteringCancelled('Saturation stem interrompue entre les pistes.')
         stat=source.stat()
-        identity=json.dumps({'source':str(source),'size':stat.st_size,
+        ident={'source':str(source),'size':stat.st_size,
             'mtime_ns':stat.st_mtime_ns,'params':entry,
-            'policy':'selective-saturation-v1'},sort_keys=True)
+            'policy':'selective-saturation-v1'}
+        given=(sources or {}).get(str(index))
+        input_path=Path(given).resolve() if given else source
+        if input_path!=source:
+            istat=input_path.stat()
+            ident['input']={'path':str(input_path),'size':istat.st_size,
+                            'mtime_ns':istat.st_mtime_ns}
+        identity=json.dumps(ident,sort_keys=True)
         key=hashlib.sha256(identity.encode('utf-8')).hexdigest()[:18]
         out=destination/f'stem-{index}-{key}.wav'
         if not out.is_file():
             partial=destination/f'.stem-{index}-{key}.partial.wav'
             try:
-                printer(source,partial,style=entry['style'],
+                printer(input_path,partial,style=entry['style'],
                         drive=entry['drive'],mix=entry['mix'])
-                with sf.SoundFile(str(source)) as original, sf.SoundFile(str(partial)) as wet:
+                with sf.SoundFile(str(input_path)) as original, sf.SoundFile(str(partial)) as wet:
                     if (original.samplerate!=wet.samplerate or
                             original.channels!=wet.channels or original.frames!=wet.frames):
                         raise ValueError('Saturated stem has changed audio timing or channels.')
