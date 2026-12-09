@@ -214,12 +214,23 @@ def _stopped(stop) -> bool:
     return bool(stop.is_set() if hasattr(stop, 'is_set') else stop())
 
 
-def _calibrate_one(recipe: Recipe, path: str, root, runner, host, timeout_s) -> dict:
+def _accepts_stop(runner) -> bool:
+    import inspect
+    try:
+        ps = inspect.signature(runner).parameters
+    except (TypeError, ValueError):
+        return False
+    return 'stop' in ps or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in ps.values())
+
+
+def _calibrate_one(recipe: Recipe, path: str, root, runner, host, timeout_s, stop=None) -> dict:
     entry = {'status': 'needs_attention', 'identity': None, 'maps': None, 'response': None, 'reason': '',
              'version': recipe.version}
     try:
         entry['identity'] = plugin_identity(path)
         def timed(exe, cmd, **kw):
+            if stop is not None and _accepts_stop(runner):
+                kw['stop'] = stop
             return runner(exe, cmd, timeout=timeout_s, **kw)
         insp = timed(host, 'inspect', plugin=path)
         plist = insp.get('parameters', [])
@@ -274,7 +285,9 @@ def _calibrate_all(root, recipes, plugin_paths, runner, host, timeout_s, progres
                             and old.get('identity') == plugin_identity(path))
                 except OSError:
                     same = False
-                entry = old if same else _calibrate_one(recipe, path, root, runner, host, timeout_s)
+                entry = old if same else _calibrate_one(recipe, path, root, runner, host, timeout_s, stop)
+                if not same and _stopped(stop) and entry.get('status') != 'ready':
+                    break   # aborted probe: do not record it as a plugin problem
         except Exception as exc:
             entry = {'status': 'needs_attention', 'identity': None, 'maps': None, 'response': None,
                      'reason': f'{type(exc).__name__}: {exc}'}

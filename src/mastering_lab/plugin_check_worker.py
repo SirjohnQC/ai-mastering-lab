@@ -15,12 +15,29 @@ from PySide6.QtCore import QThread, Signal
 _ORPHANS: list = []
 
 
-def _problems(statuses: dict) -> list[tuple[str, str]]:
+MENU_FR = 'Vérifier les plugins à nouveau'
+MENU_EN = 'Check plugins again'
+CHECK_KEY = 'plugin check'   # worker-level failure, not a plugin name
+
+
+def _problems(statuses: dict) -> list[tuple[str, str, str]]:
+    """(name, kind, reason); kind is host_missing / missing / failed / attention."""
     out = []
     for name, entry in statuses.items():
         e = entry if isinstance(entry, dict) else {}
-        if e.get('status') != 'ready':
-            out.append((name, str(e.get('reason') or '').strip() or '?'))
+        st = e.get('status')
+        if st == 'ready':
+            continue
+        reason = str(e.get('reason') or '').strip() or '?'
+        if name == CHECK_KEY or st == 'check_failed':
+            kind = 'failed'
+        elif st == 'missing':
+            kind = 'missing'
+        elif reason.startswith('FileNotFoundError'):
+            kind = 'host_missing'
+        else:
+            kind = 'attention'
+        out.append((name, kind, reason))
     return out
 
 
@@ -32,22 +49,51 @@ def status_text(statuses: dict, lang=None, running: tuple | None = None) -> tupl
         return (f'Vérification de vos plugins : {name} ({i} sur {n})…',
                 f'Checking your plugins: {name} ({i} of {n})…')
     if not statuses:
-        return ('Aucun résultat de vérification pour le moment. Plugins → Vérifier les plugins à nouveau.',
-                'No plugin check result yet. Plugins → Check plugins again.')
+        return (f'Aucun résultat de vérification pour le moment. Plugins → {MENU_FR}.',
+                f'No plugin check result yet. Plugins → {MENU_EN}.')
     n = len(statuses)
     bad = _problems(statuses)
     if not bad:
         return (f'{n} plugins prêts pour le pré-master IA.',
                 f'{n} plugins ready for the AI pre-master.')
-    name, reason = bad[0]
+    name, kind, reason = bad[0]
+    if kind == 'failed':
+        return (f'La vérification des plugins a échoué : {reason}. Plugins → {MENU_FR}.',
+                f'The plugin check failed: {reason}. Plugins → {MENU_EN}.')
+    if kind == 'host_missing':
+        return ('Le moteur de vérification est introuvable : le pré-master IA utilise un substitut pour tous les plugins. '
+                f'Réinstallez ou reconstruisez FRANKENSTEM, puis Plugins → {MENU_FR}.',
+                'The plugin check engine is missing: the AI pre-master uses a stand-in for every plugin. '
+                f'Reinstall or rebuild FRANKENSTEM, then Plugins → {MENU_EN}.')
+    ok = n - len(bad)
     more_fr = f' (+{len(bad) - 1} autre(s))' if len(bad) > 1 else ''
     more_en = f' (+{len(bad) - 1} more)' if len(bad) > 1 else ''
-    return (f'{n - len(bad)} sur {n} plugins prêts ; le pré-master IA utilise un substitut pour les autres. '
-            f'{name} demande votre attention : {reason}{more_fr}. '
-            'Ouvrez-le une fois dans votre DAW, puis Plugins → Vérifier les plugins à nouveau.',
-            f'{n - len(bad)} of {n} plugins ready; the AI pre-master uses a stand-in for the rest. '
-            f'{name} needs attention: {reason}{more_en}. '
-            'Open it once in your DAW, then Plugins → Check plugins again.')
+    head_fr = f'{ok} sur {n} plugins prêts ; le pré-master IA utilise un substitut pour les autres. '
+    head_en = f'{ok} of {n} plugins ready; the AI pre-master uses a stand-in for the rest. '
+    if kind == 'missing':
+        return (head_fr + f'{name} est introuvable{more_fr}. Installez-le ou vérifiez son chemin, '
+                f'puis Plugins → {MENU_FR}.',
+                head_en + f'{name} was not found{more_en}. Install it or check its path, '
+                f'then Plugins → {MENU_EN}.')
+    return (head_fr + f'{name} demande votre attention : {reason}{more_fr}. '
+            f'Ouvrez-le une fois dans votre DAW, puis Plugins → {MENU_FR}.',
+            head_en + f'{name} needs attention: {reason}{more_en}. '
+            f'Open it once in your DAW, then Plugins → {MENU_EN}.')
+
+
+def status_short(statuses: dict) -> tuple[str, str]:
+    """Short (fr, en) line for the permanent status label; the full text goes in the tooltip."""
+    n = len(statuses or {})
+    bad = _problems(statuses or {})
+    if not n:
+        return ('Plugins : pas encore vérifiés', 'Plugins: not checked yet')
+    if not bad:
+        return (f'{n} plugins prêts', f'{n} plugins ready')
+    name, kind, _ = bad[0]
+    if kind in ('failed', 'host_missing'):
+        return ('Vérification des plugins impossible', 'Plugin check not possible')
+    return (f'{n - len(bad)} sur {n} plugins prêts : {name} à voir',
+            f'{n - len(bad)} of {n} plugins ready: {name} needs attention')
 
 
 class PluginCheckWorker(QThread):
@@ -96,7 +142,7 @@ class PluginCheckWorker(QThread):
 
             statuses = calibrate(self.root, recipes, progress=on_progress, stop=self.stop)
         except Exception as exc:  # the check must never take the app down
-            statuses = {'plugin check': {'status': 'needs_attention',
+            statuses = {CHECK_KEY: {'status': 'check_failed',
                                          'reason': f'{type(exc).__name__}: {exc}'}}
         self.finished_check.emit(statuses)
 

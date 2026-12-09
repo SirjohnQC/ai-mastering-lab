@@ -60,7 +60,79 @@ def test_worker_survives_crash():
     out = []
     w.finished_check.connect(out.append)
     w.run()
-    assert out[0]['plugin check']['status'] == 'needs_attention'
+    assert out[0]['plugin check']['status'] == 'check_failed'
+    fr, en = status_text(out[0])
+    assert en.startswith('The plugin check failed: RuntimeError: nope') and en.endswith('Plugins → Check plugins again.')
+    assert 'plugin check needs attention' not in en
+
+
+def test_status_text_host_missing_and_plugin_missing():
+    fr, en = status_text({'A': {'status': 'needs_attention', 'reason': 'FileNotFoundError: [WinError 2] x'}}, 'fr')
+    assert 'Le moteur de vérification est introuvable' in fr and 'WinError' not in fr
+    assert 'the plugin check engine is missing' in en.lower() and 'Reinstall or rebuild' in en
+    fr, en = status_text({'A': {'status': 'missing', 'reason': 'r'}})
+    assert 'Installez-le ou vérifiez son chemin' in fr and 'DAW' not in fr
+    assert 'Install it or check its path' in en and 'DAW' not in en
+
+
+def test_short_status_and_full_text_reachable():
+    from mastering_lab.plugin_check_worker import status_short
+    fr, en = status_short(BAD)
+    assert len(en) < 60 and 'B needs attention' in en
+
+
+def test_stop_mid_probe_kills_host_and_orphans(monkeypatch):
+    import time
+    from mastering_lab import plugin_calibration as pc, plugin_check_worker as pcw
+    QApplication.instance() or QApplication([])
+    started = threading.Event()
+    seen = {}
+
+    def slow_runner(exe, cmd, stop=None, **kw):
+        started.set()
+        t0 = time.time()
+        while not stop.is_set() and time.time() - t0 < 10:
+            time.sleep(0.01)
+        seen['stopped'] = stop.is_set()
+        raise RuntimeError('stopped')
+
+    class Rec:
+        plugin_name = 'A'; version = 'v'
+    monkeypatch.setattr(pc, 'plugin_identity', lambda p: 'id')
+    import tempfile, pathlib
+    d = pathlib.Path(tempfile.mkdtemp()); plug = d / 'a.vst3'; plug.write_text('x')
+    root = d / 'root'; (root / 'settings').mkdir(parents=True)
+
+    def cal(r, recipes, progress=None, stop=None):
+        return pc.calibrate_all(r, recipes, plugin_paths={'A': str(plug)}, runner=slow_runner,
+                                host='h.exe', progress=progress, stop=stop)
+    w = PluginCheckWorker(root, calibrate=cal, recipes=[Rec()])
+    done = []
+    w.finished_check.connect(done.append)
+    w.start()
+    assert started.wait(2)
+    t0 = time.time()
+    shutdown_worker(w, 3000)
+    assert time.time() - t0 < 2 and not w.isRunning() and seen['stopped']
+    assert pc.status_for(root, 'A') is None   # aborted probe not recorded as a problem
+    # orphan path: a worker that ignores stop is parked, not destroyed
+    block = threading.Event()
+    w2 = PluginCheckWorker(root, calibrate=lambda *a, **k: block.wait(5) or {}, recipes=[Rec()])
+    w2.start(); time.sleep(0.1)
+    shutdown_worker(w2, 100)
+    assert w2 in pcw._ORPHANS
+    block.set(); w2.wait(3000)
+
+
+def test_run_host_stop_kills_process():
+    import sys, time, pytest
+    from mastering_lab.host import _run_stoppable, HostStopped
+    ev = threading.Event()
+    threading.Timer(0.3, ev.set).start()
+    t0 = time.time()
+    with pytest.raises(HostStopped):
+        _run_stoppable([sys.executable, '-c', 'import time; time.sleep(30)'], 60, ev)
+    assert time.time() - t0 < 10
 
 
 def test_shutdown_sets_stop_and_waits():
@@ -110,6 +182,9 @@ def test_window_wiring_second_press_does_nothing(tmp_path, monkeypatch):
         app.processEvents()
         assert len(calls) == 1
         assert 'ready' in w.plugin_check_status.text() or 'prêts' in w.plugin_check_status.text()
+        tip = w.plugin_check_status.toolTip()
+        assert 'ready for the AI pre-master' in tip or 'prêts pour le pré-master IA' in tip
+        assert w._plugin_check_action.text() in ('Check plugins again', 'Vérifier les plugins à nouveau')
     finally:
         release.set()
         w.learning.shutdown()

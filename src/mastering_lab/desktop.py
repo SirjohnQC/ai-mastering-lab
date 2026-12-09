@@ -103,9 +103,11 @@ class MainWindow(QMainWindow):
         plugin_menu=self.menuBar().addMenu('Plugins')
         configure=plugin_menu.addAction('Configure installed VST3 plugins…')
         configure.triggered.connect(self.open_plugin_setup)
-        plugin_menu.addAction('Check plugins again').triggered.connect(self.start_plugin_check)
+        self._plugin_check_action=plugin_menu.addAction(self._plugin_text('Vérifier les plugins à nouveau','Check plugins again'))
+        self._plugin_check_action.triggered.connect(self.start_plugin_check)
         self._plugin_check_worker=None
         self.plugin_check_status=QLabel('')
+        self._plugin_statuses=None
         self.workspace=QTabWidget();self.setCentralWidget(self.workspace)
         body=QWidget();self._mastering_page=body;self.workspace.addTab(body,'MASTERING  |  Stereo')
         main=QVBoxLayout(body);main.setSpacing(12)
@@ -228,9 +230,18 @@ class MainWindow(QMainWindow):
 
     def _plugin_check_done(self, statuses):
         from .plugin_check_worker import status_text
-        fr,en=status_text(statuses or {})
-        self.plugin_check_status.setText(self._plugin_text(fr,en))
-        self.plugin_check_status.setToolTip(self.plugin_check_status.text())
+        from .plugin_check_worker import status_short
+        self._plugin_statuses=statuses or {}
+        self._show_plugin_status()
+        self.statusBar().showMessage(self.plugin_check_status.toolTip(), 30000)
+
+    def _show_plugin_status(self):
+        # Short permanent label (never clipped); the full message with the next step is the tooltip.
+        from .plugin_check_worker import status_text, status_short
+        st=getattr(self,'_plugin_statuses',None)
+        if st is None:return
+        self.plugin_check_status.setText(self._plugin_text(*status_short(st)))
+        self.plugin_check_status.setToolTip(self._plugin_text(*status_text(st)))
 
     def start_ollama_check(self):
         """Verify/start local Ollama outside Qt's GUI thread (at most one attempt)."""
@@ -637,6 +648,8 @@ class MainWindow(QMainWindow):
         self.workspace.setTabToolTip(self.workspace.indexOf(self.learning), self._learning_text('tab_tip'))
 
     def _language_changed(self, lang):
+        self._plugin_check_action.setText('Check plugins again' if lang=='en' else 'Vérifier les plugins à nouveau')
+        self._show_plugin_status()
         self.learning.set_language(lang)
         self.album._update_learning_hint()
         self._learning_tooltip()

@@ -5,12 +5,33 @@ import subprocess
 from pathlib import Path
 
 
+class HostStopped(RuntimeError):
+    """The host process was killed because the caller asked to stop."""
+
+
+def _run_stoppable(args, timeout, stop):
+    import time
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            out, err = proc.communicate(timeout=0.2)
+            return subprocess.CompletedProcess(args, proc.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if stop.is_set() if hasattr(stop, 'is_set') else stop():
+                proc.kill(); proc.communicate()
+                raise HostStopped('stopped')
+            if time.monotonic() > deadline:
+                proc.kill(); proc.communicate()
+                raise subprocess.TimeoutExpired(args, timeout)
+
+
 def run_host(executable: str | Path, command: str, *, plugin: str | Path,
              input_file: str | Path | None = None, output_file: str | Path | None = None,
              parameter_index: int | None = None, value: float | None = None,
              state_in: str | Path | None = None, state_out: str | Path | None = None,
              parameter_changes: list[tuple[int, float]] | None = None,
-             timeout: int = 180) -> dict:
+             timeout: int = 180, stop=None) -> dict:
     if command not in ("inspect", "render"):
         raise ValueError("command must be inspect or render")
     args = [str(executable), command, "--plugin", str(plugin)]
@@ -31,7 +52,10 @@ def run_host(executable: str | Path, command: str, *, plugin: str | Path,
     for key, path in (("--state-in", state_in), ("--state-out", state_out)):
         if path is not None:
             args += [key, str(path)]
-    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+    if stop is None:
+        result = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+    else:
+        result = _run_stoppable(args, timeout, stop)
     try:
         payload = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
