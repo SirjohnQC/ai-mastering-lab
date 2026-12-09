@@ -270,13 +270,10 @@ def _write_run(path: Path, prepared, report) -> None:
         raise
 
 
-def _notch_q(applied_fixes) -> dict:
-    out = {}
-    for f in applied_fixes:
-        p = f.get('params') or {}
-        if f.get('family') == 'notch' and p.get('hz') is not None and p.get('q'):
-            out.setdefault(float(p['hz']), float(p['q']))
-    return out
+def _notch_freqs(applied_fixes) -> list:
+    return list(dict.fromkeys(float(f['params']['hz']) for f in applied_fixes
+                              if f.get('family') == 'notch'
+                              and (f.get('params') or {}).get('hz') is not None))
 
 
 def _probe_freqs(applied_fixes, after) -> list:
@@ -363,11 +360,10 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         freqs = _probe_freqs(applied_fixes, after)
         if freqs:                       # R25/R26: ring level and prominence, source vs print
             before['probe'], after['probe'] = probe(sources[n], freqs), probe(res['out'], freqs)
-        notch_q = _notch_q(applied_fixes)
-        if notch_q:                     # R32: each notch's job, in its own -3 dB bandwidth
-            hz = list(notch_q)
-            before['notch_probe'] = probe(sources[n], hz, q=notch_q)
-            after['notch_probe'] = probe(res['out'], hz, q=notch_q)
+        notch_hz = _notch_freqs(applied_fixes)
+        if notch_hz:                    # R33: each notch's job, at its centre on fine frames
+            before['notch_probe'] = probe(sources[n], notch_hz, fine=True)
+            after['notch_probe'] = probe(res['out'], notch_hz, fine=True)
         verdict = judge_stem(before, after, applied_fixes)
         judged[n] = verdict
         if verdict['drop']:

@@ -64,47 +64,53 @@ def test_notch_without_probe_is_unmeasurable_and_kept():
     assert res['keep'] == ['notch']
 
 
-# R16 for static notches: fall >= min(3 dB, 0.8 x depth).
-def test_static_notch_2_5db_kept_on_2_1db_fall():
-    res = _notch_case(990, -20.0, -22.1, _fix('notch', 'notch', hz=990, gain_db=-2.5, q=8))
+# R33: any notch (static or dynamic) has done its job when the ring's level at the notch
+# centre (vs broadband) fell at least 1 dB; the old depth/range shares are gone.
+def test_static_notch_kept_on_1db_fall():
+    res = _notch_case(990, -20.0, -21.0, _fix('notch', 'notch', hz=990, gain_db=-2.5, q=8))
     assert res['keep'] == ['notch'] and res['drop'] == []
 
 
-def test_static_notch_2_5db_dropped_on_1db_fall():
-    res = _notch_case(990, -20.0, -21.0, _fix('notch', 'notch', hz=990, gain_db=-2.5, q=8))
-    (d,) = res['drop']
-    assert d['family'] == 'notch' and 'needs 2 dB' in d['reason_en'] and 'il faut 2 dB' in d['reason_fr']
-
-
-# R26 for dynamic notches: they act part-time, so fall >= min(3 dB, 0.5 x range).
-def test_dynamic_notch_4db_kept_on_2db_fall():
-    res = _notch_case(744, -20.0, -22.0,
-                      _fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30))
+def test_deep_static_notch_kept_on_1_2db_fall():
+    # R16 asked min(3, 0.8 x 6) = 3 dB here; R33 asks only 1 dB.
+    res = _notch_case(990, -20.0, -21.2, _fix('notch', 'notch', hz=990, gain_db=-6, q=8))
     assert res['keep'] == ['notch']
 
 
-def test_dynamic_notch_4db_dropped_below_2db_fall():
-    res = _notch_case(744, -20.0, -21.5,
+def test_static_notch_dropped_below_1db_fall():
+    res = _notch_case(990, -20.0, -20.9, _fix('notch', 'notch', hz=990, gain_db=-2.5, q=8))
+    (d,) = res['drop']
+    assert d['family'] == 'notch' and 'needs 1 dB' in d['reason_en'] and 'il faut 1 dB' in d['reason_fr']
+
+
+def test_dynamic_notch_kept_on_1db_fall():
+    res = _notch_case(744, -20.0, -21.0,
+                      _fix('notch_dynamic', 'notch', hz=744, range_db=-8, q=8, threshold_db=-30))
+    assert res['keep'] == ['notch']
+
+
+def test_dynamic_notch_dropped_below_1db_fall():
+    res = _notch_case(744, -20.0, -20.8,
                       _fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30))
-    assert [d['family'] for d in res['drop']] == ['notch'] and 'needs 2 dB' in res['drop'][0]['reason_en']
+    assert [d['family'] for d in res['drop']] == ['notch'] and 'needs 1 dB' in res['drop'][0]['reason_en']
 
 
-def test_notch_need_rules():
-    from mastering_lab.premaster_judge import notch_need_db
-    assert notch_need_db(_fix('notch', 'notch', hz=1, gain_db=-2.5)) == 2.0
-    assert notch_need_db(_fix('notch', 'notch', hz=1, gain_db=-6)) == 3.0
-    assert notch_need_db(_fix('notch_dynamic', 'notch', hz=1, range_db=-4)) == 2.0
-    assert notch_need_db(_fix('notch_dynamic', 'notch', hz=1, range_db=-8)) == 3.0
+def test_notch_need_rules_are_gone():
+    import mastering_lab.premaster_judge as pj
+    assert not hasattr(pj, 'notch_need_db') and not hasattr(pj, 'NOTCH_DEPTH_SHARE')
+    assert not hasattr(pj, 'DYNAMIC_NOTCH_RANGE_SHARE')
+    assert pj.NOTCH_MIN_FALL_DB == 1.0 and pj.JUDGE_VERSION == 'judge-v4'
 
 
 def test_stem_thresholds_record_the_notch_rule():
     from mastering_lab.premaster_judge import stem_thresholds
     t = stem_thresholds()
-    assert t['notch_min_fall_db'] == 3.0 and t['notch_depth_share'] == 0.8
-    assert t['dynamic_notch_range_share'] == 0.5
-    assert 'notch depth' in t['notch_need_db']
+    assert t['notch_min_fall_db'] == 1.0
+    assert 'notch_depth_share' not in t and 'dynamic_notch_range_share' not in t
+    assert '1/24 octave' in t['notch_measure'] and 'static and dynamic' in t['notch_need_db']
     assert t['low_cut_below_share'] == 0.7 and t['new_resonance_rise_db'] == 3.0
     assert t['ring_span_octaves'] == 0.5
+    assert t['judge_version'] == 'judge-v4'
 
 
 # ---- cut: energy below the low cut must fall >= 3 dB -----------------------------
@@ -381,7 +387,7 @@ def test_new_ring_not_blamed_on_a_shelf():
     assert res['keep'] == ['tone'] and res['notes']
 
 
-# ---- R32: the notch's job uses the probe taken in its own bandwidth ----------------------
+# ---- R32/R33: the notch's job uses the fine-resolution probe at its centre ----------------------
 def test_notch_judged_on_notch_probe_when_present():
     before = _measure(probe=_probe(311, -20.0), notch_probe=_probe(311, -30.0))
     after = _measure(probe=_probe(311, -20.5), notch_probe=_probe(311, -32.1))

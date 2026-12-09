@@ -1,6 +1,6 @@
 # AI pre-master per stem (v0.32.0)
 
-Status: prepared, not merged. The acceptance numbers below were measured on 2026-12-09, after the judge and cache fixes (R25 to R28), the run-key Before/After files and the notch-bandwidth measure (R32). 7 of 8 checks pass; the mid-range cut is still short (-0.15 dB, target -0.5 to -2.5 dB). The owner's listening check has not been done yet.
+Status: prepared, not merged. The acceptance numbers below were measured on 2026-12-09, after the judge and cache fixes (R25 to R28), the run-key Before/After files and the 1 dB notch rule (R33). 7 of 8 checks pass; the mid-range cut is still short (-0.43 dB, target -0.5 to -2.5 dB), so the pre-master does not yet meet the audio requirements. The owner's listening check has not been done yet.
 
 ## What the owner sees
 - ALBUM page: an **AI pre-master** switch, on by default and saved in settings. With it on, each stem is cleaned before the mix. With it off, songs are produced exactly as in v0.31.0. Changing the switch marks masters as needing a re-produce, and the next step says so.
@@ -32,50 +32,50 @@ From `settings/plugin_calibration.json` and `src/mastering_lab/plugin_inventory.
 Timeless 3, Nectar 4 (Dimension, DeEsser and others) and soothe2 are installed but have no recipe yet.
 
 ## Acceptance run (Sunrise Always Meant Goodbye, rule defaults, Hermes off)
-`FRANKENSTEM_ACCEPTANCE=1 python -m pytest tests/test_premaster_acceptance.py -q -s`, real JUCE host, current calibration, 2026-12-09. Result: **7 passed, 1 failed** (131.7 s for all three runs). Thresholds are the spec's and were not changed.
+`FRANKENSTEM_ACCEPTANCE=1 python -m pytest tests/test_premaster_acceptance.py -q -s`, real JUCE host, current calibration, 2026-12-09. Result: **7 passed, 1 failed** (108.1 s for all three runs). Thresholds are the spec's and were not changed.
 
 | Check | Target | First run | Second run (same cache) | Result |
 |---|---|---|---|---|
 | Mode | `full` | `full` | `full` | pass |
-| Balanced premix 300 Hz-2 kHz, After vs Before, loudness-matched | down 0.5 to 2.5 dB | **-0.15 dB** | -0.15 dB | fail |
+| Balanced premix 300 Hz-2 kHz, After vs Before, loudness-matched | down 0.5 to 2.5 dB | **-0.43 dB** | -0.43 dB | fail |
 | Lead vocal print L/R correlation | below 0.98 | 0.9688 (source 0.9993) | 0.9688 | pass |
 | Bass print energy at 1.25 kHz and above | down 10 dB or more | -17.93 dB | -17.93 dB | pass |
 | Other | muted | muted (print peak -240 dBFS) | muted | pass |
-| Run time | first under 120 s, second under 10 s | 48.4 s | 0.01 s, same report | pass |
+| Run time | first under 120 s, second under 10 s | 47.1 s | 0.00 s, same report | pass |
 | Stem files unchanged | yes | yes (sha256 before = after) | yes | pass |
 
-Whole-mix judge: kept (`ok`). Vocal clarity before / after: car 3.35 / 3.19, phone 3.37 / 3.11, earbuds 3.04 / 2.97 (allowed drop 3 dB). Mix peak before mastering -0.77 / -0.87 dBFS.
+Whole-mix judge: kept (`ok`). Vocal clarity before / after: car 3.35 / 3.70, phone 3.37 / 3.60, earbuds 3.04 / 3.24 (allowed drop 3 dB). Mix peak before mastering -0.77 / -0.96 dBFS.
 
 What was kept per stem:
-- Lead vocal: low cut, presence bell, high shelf (Pro-Q 4), de-harsh (Pro-DS), expansion (Pro-G), compression (Pro-C 3), saturation (Saturn 2), width (stand-in for Nectar 4 Dimension). Dropped: dynamic notches ("the ring at 744 Hz only fell 1.8 dB, needs 2 dB"). Notes: new rings at 246 Hz (19.9 dB) and 369 Hz (13 dB) match no EQ move within 1/2 octave, so all fixes are kept.
-- Backing vocals: low cut (Pro-Q 4). Dropped: notches ("the ring at 311 Hz only fell 1.0 dB, needs 2 dB").
+- Lead vocal: low cut, presence bell, high shelf (Pro-Q 4), de-harsh (Pro-DS), expansion (Pro-G), compression (Pro-C 3), saturation (Saturn 2), width (stand-in for Nectar 4 Dimension). Dropped: all four dynamic notches (744, 990, 1113, 1482 Hz), because "the ring at 1482 Hz only fell 0.8 dB (needs 1 dB)"; the judge drops a whole family when one of its fixes fails. Notes: new rings at 246 Hz (19.9 dB) and 369 Hz (13 dB) match no EQ move within 1/2 octave, so all fixes are kept.
+- Backing vocals: low cut (Pro-Q 4). Dropped: notches ("a new ring appeared at 492 Hz (14.6 dB)", harm under R25).
 - Drums: low cut (Pro-Q 4).
 - Bass: low cut and low-pass (Pro-Q 4), compression (Pro-C 3), saturation (Saturn 2).
-- Guitar: low cut, mud bell, de-harsh (Pro-Q 4), saturation (Saturn 2). Dropped: notches ("the ring at 744 Hz only fell 1.3 dB, needs 2 dB"). Note: new ring at 311 Hz (14.2 dB), no EQ move near it.
+- Guitar: low cut, two notches, mud bell, de-harsh (Pro-Q 4), saturation (Saturn 2). Note: new ring at 311 Hz (14.2 dB), no EQ move near it.
 - Synth: low cut and four notches (Pro-Q 4).
 - Other: muted.
 
-Why the mid-range still misses: the notches on the lead vocal, backing vocals and guitar sit in 300 Hz-2 kHz and would carry most of the cut, but they fall 1.0 to 1.8 dB in their own bandwidth, where the rule needs 2 dB (0.8 x a -2.5 dB depth). For a -2.5 dB notch at Q 8 the most its -3 dB bandwidth can fall is about 1.9 dB, so these notches cannot reach 2 dB as written. That is a recipe-or-threshold decision for the owner, not tuned here.
+Why the mid-range still misses: with R33 the guitar and synth notches are kept, and the cut went from -0.15 to -0.43 dB. Two notch families are still dropped. On the lead vocal, one of four dynamic notches (1482 Hz) fell 0.8 dB, and the judge drops the family, so the three that did their job (744, 990, 1113 Hz) go too. On the backing vocals, a new ring at 492 Hz is blamed on the notches (R25). The spike that kept every notch measured -1.2 dB. Nothing else was tuned; that is a decision for the owner.
 
 ## Judge and cache fixes (R25 to R28)
 - R25: a new ring counts only if it is at least 3 dB more prominent than in the source at that frequency, and its own level rose. It is blamed only on a bell, notch or de-harsh band centred within 1/2 octave of it. Saturation, compression, expansion and width are only blamed for clipping (and width for the mono fold-down). If no band is near, all fixes are kept and the stem gets a note.
-- R26: a notch is judged on the level at the ring (+-1/24 octave) relative to the stem's broadband level, not on prominence. Static notches must fall min(3, 0.8 x depth) dB; dynamic notches min(3, 0.5 x range) dB.
+- R26: a notch is judged on the level at the ring (+-1/24 octave) relative to the stem's broadband level, not on prominence. (R33 replaced the need: see below.)
 - R27: a low cut is judged on the energy below 0.7 x its frequency (3 dB); nothing real there means kept.
 - R28: the whole result is cached by the pre-master signature (plus track gains, the owner's saturation choices and the judge settings). An identical second run returns the same report. Fallbacks and errors are not cached.
 
-## Notch measure in each notch's bandwidth (R32)
-A notch is now measured over its own -3 dB bandwidth (centre +- centre / 2Q) on a fine spectrum (about 1.5 Hz bins, averaged over the whole print), relative to the stem's broadband level. Static and dynamic notches both use it. The thresholds from R26 are unchanged. Other checks are unchanged.
+## Notch rule (R33, replaces R16, R26's needs and R32)
+A notch, static or dynamic, has done its job when the ring's level at the notch centre (+- 1/24 octave, on a fine spectrum of about 1.5 Hz bins averaged over the whole print), relative to the stem's broadband level, fell at least 1 dB. A notch is dropped only when it fell less than 1 dB, or when a new ring is blamed on it (R25). The old needs (min(3, 0.8 x depth) and min(3, 0.5 x range)) could not be reached by a -2.5 dB Q 8 notch. The judge version is now `judge-v4`, so older cached runs are measured again. Other checks are unchanged.
 
 ## Third run with Hermes on (reported, not gated)
 Pre-master mode `full`; Hermes answered for 6 of 7 stems (`partial`). The bass answer was rejected ("missing candidate id 3 Bass:saturation:1"), so the bass used the rule defaults. What Hermes changed against the rule defaults:
 - Lead vocal: different strengths for the bell, high shelf, de-harsh, expansion, compression, saturation and width.
-- Guitar: different strengths for the mud bell, de-harsh and saturation.
+- Guitar: different strengths for the mud bell, the two notches, de-harsh and saturation.
 - Synth: different strengths for the four notches.
 - Other: turned down -6 dB instead of muted (print peak -61.8 dBFS).
 - Nothing turned on or off.
 
-Then the judge dropped the same notch families as in the Hermes-off run, with lower bars because the depths were scaled: lead vocal 0.8 dB where 1 dB is needed, backing vocals 1.0 dB where 2 dB is needed, guitar 1.1 dB where 1.5 dB is needed.
-Results: mix 300 Hz-2 kHz -0.11 dB. Lead vocal correlation 0.9972. Bass at 1.25 kHz and above -17.93 dB. Clarity after: car 3.15, phone 3.13, earbuds 2.84. Time 78.5 s, including the Hermes calls.
+Then the judge dropped the lead vocal's dynamic notches ("the ring at 744 Hz only fell 0.9 dB (needs 1 dB)") and the backing vocal notches ("a new ring appeared at 492 Hz (14.6 dB)"). Guitar and synth notches were kept.
+Results: mix 300 Hz-2 kHz -0.32 dB. Lead vocal correlation 0.9972. Bass at 1.25 kHz and above -17.93 dB. Clarity after: car 3.50, phone 3.47, earbuds 3.03. Mix peak -0.91 dBFS. Time 56.5 s, including the Hermes calls.
 
 ## Where state lives
 - Prints and Before/After: `<output>/premixes/<song>-<hash>/premaster/`; prints are cached by source, plan, calibration and rules version.
@@ -87,7 +87,7 @@ Results: mix 300 Hz-2 kHz -0.11 dB. Lead vocal correlation 0.9972. Bass at 1.25 
 - Width is a stand-in until a Timeless 3 or Nectar 4 Dimension recipe exists.
 - Nectar 4, Timeless 3 and soothe2 recipes come later.
 - The teacher AI (a paid model coaching Hermes on first runs) comes later.
-- The mid-range target (300 Hz-2 kHz down 0.5 to 2.5 dB) is not met yet: -0.15 dB. The notches that would carry most of that cut fall 1 to 1.8 dB where 2 dB is needed, so the judge drops them.
+- The mid-range target (300 Hz-2 kHz down 0.5 to 2.5 dB) is not met yet: -0.43 dB. The lead vocal's notches are dropped as a family when one of the four falls less than 1 dB, and the backing vocal notches are blamed for a new ring at 492 Hz.
 - New rings on the lead vocal (246 and 369 Hz) and guitar (311 Hz) are noted but not traced to any EQ move; all fixes on those stems are kept.
 - When the audio meets the rules, the release check says it "meets the audio requirements". Listening is still the final check.
 

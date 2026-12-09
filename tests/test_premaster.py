@@ -519,26 +519,29 @@ def test_run_cache_invalidated_by_hermes_flag(song, monkeypatch):
     assert calls and rep['hermes']['enabled'] is False
 
 
-def test_notch_probe_uses_each_notchs_q(song, monkeypatch):
+def test_notch_probe_is_fine_at_each_notch_centre(song, monkeypatch):
+    # R33: every notch (static or dynamic) is probed on fine frames at its centre.
     calls = []
     real = premaster.probe
 
-    def spy(path, freqs, q=None):
-        calls.append((list(freqs), dict(q or {})))
-        return real(path, freqs, q=q)
+    def spy(path, freqs, fine=False):
+        calls.append((list(freqs), fine))
+        return real(path, freqs, fine=fine)
     monkeypatch.setattr(premaster, 'probe', spy)
     seen = []
     real_judge = premaster.judge_stem
     monkeypatch.setattr(premaster, 'judge_stem', lambda b, a, f: seen.append((b, a, f)) or real_judge(b, a, f))
     _, report = _run(song)
     assert report['mode'] == 'full', report.get('error')
-    with_q = [q for _, q in calls if q]
-    assert with_q
+    fine = [fr for fr, is_fine in calls if is_fine]
+    assert fine
+    notches = 0
     for before, after, fixes in seen:
         for f in fixes:
             if f['family'] == 'notch':
+                notches += 1
                 hz = float(f['params']['hz'])
-                assert any(abs(hz - k) < 1e-6 and v == float(f['params']['q'])
-                           for q in with_q for k, v in q.items())
+                assert any(abs(hz - k) < 1e-6 for fr in fine for k in fr)
                 assert any(abs(hz - k) < 1e-6 for k in before['notch_probe'])
                 assert any(abs(hz - k) < 1e-6 for k in after['notch_probe'])
+    assert notches

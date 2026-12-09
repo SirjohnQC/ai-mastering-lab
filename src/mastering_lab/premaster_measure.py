@@ -134,7 +134,7 @@ PROBE_HALF_OCT = 1 / 24          # narrow band: +-1/24 octave around the ring (a
 PROBE_TOLERANCE = 0.03           # prominence: the max within 3 % (or 6 Hz) of the ring
 
 
-PROBE_FRAME_FACTOR = 4           # R32: 4 x the measure_stem frame (32768 at 48 kHz, 1.5 Hz bins)
+PROBE_FRAME_FACTOR = 4           # R33: 4 x the measure_stem frame (32768 at 48 kHz, 1.5 Hz bins)
 
 
 def _active_spectrum(path, factor=1):
@@ -163,39 +163,29 @@ def _active_spectrum(path, factor=1):
     return freqs, acc / max(count, 1)
 
 
-def probe(path, freqs_hz, q=None) -> dict:
+def probe(path, freqs_hz, fine=False) -> dict:
     """{hz: {'level_rel_db', 'prom_db'}} for each requested frequency.
 
-    level_rel_db: power in a narrow band around hz minus the stem's broadband power (dB), so
+    level_rel_db: power in +-1/24 octave around hz minus the stem's broadband power (dB), so
     it does not depend on how loud the stem is, and other EQ moves (a low cut far below) barely
-    move it. The band is +-1/24 octave, or, for a frequency given a Q in `q` ({hz: Q}, a
-    notch), the notch's own -3 dB bandwidth hz +- hz/(2Q) (R32), on a long frame (1.5 Hz bins
-    at 48 kHz) so a Q8 band at 300 Hz spans many bins. prom_db: prominence over the smoothed
+    move it. With `fine` (a notch's job, R33) the level is taken on long frames (1.5 Hz bins at
+    48 kHz) so the band at 300 Hz spans many bins. prom_db: prominence over the smoothed
     spectrum at hz, as measure_stem's rings (on the measure_stem frame)."""
-    q = {float(k): float(v) for k, v in (q or {}).items() if v}
     f, p = _active_spectrum(path)
-    fine = _active_spectrum(path, PROBE_FRAME_FACTOR) if q else None
-    total = float(p.sum())
+    ff, fp = _active_spectrum(path, PROBE_FRAME_FACTOR) if fine else (f, p)
     sp = _pdb(p)
     win_len = min(301, (len(sp) - 1) // 2 * 2 - 1)
     prom = sp - signal.savgol_filter(sp, win_len, 2) if win_len > 5 else np.zeros_like(sp)
     out = {}
     for hz in freqs_hz:
         hz = float(hz)
-        k = (f >= hz * 2 ** -PROBE_HALF_OCT) & (f <= hz * 2 ** PROBE_HALF_OCT)
+        k = (ff >= hz * 2 ** -PROBE_HALF_OCT) & (ff <= hz * 2 ** PROBE_HALF_OCT)
         if not k.any():
-            k = np.abs(f - hz) == np.abs(f - hz).min()
+            k = np.abs(ff - hz) == np.abs(ff - hz).min()
         w = np.abs(f - hz) <= max(6.0, PROBE_TOLERANCE * hz)
         if not w.any():
-            w = k
-        level = float(_pdb(p[k].sum()) - _pdb(total))
-        if hz in q:
-            ff, fp = fine
-            half = hz / (2 * q[hz])
-            kk = (ff >= hz - half) & (ff <= hz + half)
-            if not kk.any():
-                kk = np.abs(ff - hz) == np.abs(ff - hz).min()
-            level = float(_pdb(fp[kk].sum()) - _pdb(fp.sum()))
+            w = np.abs(f - hz) == np.abs(f - hz).min()
+        level = float(_pdb(fp[k].sum()) - _pdb(fp.sum()))
         out[hz] = {'level_rel_db': round(level, 2),
                    'prom_db': round(float(prom[w].max()), 2)}
     return out

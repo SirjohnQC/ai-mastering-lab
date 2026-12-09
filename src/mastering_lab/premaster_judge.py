@@ -13,10 +13,9 @@ from scipy import signal
 from .premaster_measure import CENTRES
 
 # ---- thresholds (recorded in the report) ----------------------------------------
-JUDGE_VERSION = 'judge-v3'       # R25-R28, R32: notch measured in its own bandwidth
-NOTCH_MIN_FALL_DB = 3.0          # the ring's narrow-band level (vs broadband) must fall min(this, ...
-NOTCH_DEPTH_SHARE = 0.8          # ... this share of a static notch's depth) (ruling R16)
-DYNAMIC_NOTCH_RANGE_SHARE = 0.5  # ... or this share of a dynamic notch's range: part-time (R26)
+JUDGE_VERSION = 'judge-v4'       # R25-R28, R33: a notch does its job if its ring falls >= 1 dB
+NOTCH_MIN_FALL_DB = 1.0          # R33: the ring's level at the notch centre (vs broadband) must
+                                 # fall this much, static or dynamic (replaces R16/R26 shares)
 LOW_CUT_MIN_FALL_DB = 3.0        # energy below LOW_CUT_BELOW x the cutoff must fall this much
 LOW_CUT_BELOW = 0.7              # (R27) just under the cutoff the slope barely bites
 HIGH_CUT_MIN_FALL_DB = 6.0       # bass bleed (bands >= 1.25 x cut) must fall at least this much
@@ -61,7 +60,7 @@ def _probe_at(m, hz):
 
 
 def _notch_probe_at(m, hz):
-    """R32: the probe taken in the notch's own bandwidth when there is one, else the plain probe."""
+    """R33: the fine-resolution probe at the notch centre when there is one, else the plain probe."""
     hits = [v for f, v in ((m or {}).get('notch_probe') or {}).items() if _same_ring(hz, f)]
     return hits[0] if hits else _probe_at(m, hz)
 
@@ -81,28 +80,16 @@ def _hz(v):
     return f'{v / 1000:g} kHz' if v >= 1000 else f'{v:g} Hz'
 
 
-def notch_need_db(fix) -> float:
-    """How far the ring level must fall: min(3 dB, 0.8 x depth) for a static `notch` (R16),
-    min(3 dB, 0.5 x range) for a `notch_dynamic`, which acts part-time (R26)."""
-    p = fix.get('params') or {}
-    if fix.get('action') == 'notch_dynamic':
-        depth, share = p.get('range_db'), DYNAMIC_NOTCH_RANGE_SHARE
-    else:
-        depth, share = p.get('gain_db'), NOTCH_DEPTH_SHARE
-    if depth is None:
-        return NOTCH_MIN_FALL_DB
-    return round(min(NOTCH_MIN_FALL_DB, share * abs(float(depth))), 3)
-
-
 def _check_notch(before, after, fix):
-    """R26: the narrow-band level at the ring, relative to the stem's broadband level, must
-    fall. Not prominence against a smoothed baseline: other EQ moves (a low cut) shift that."""
+    """R26/R33: the level at the notch centre (+-1/24 octave), relative to the stem's broadband
+    level, must fall at least NOTCH_MIN_FALL_DB, static or dynamic. Not prominence against a
+    smoothed baseline: other EQ moves (a low cut) shift that."""
     hz = float(fix['params']['hz'])
     was, now = _notch_probe_at(before, hz), _notch_probe_at(after, hz)
     if was is None or now is None:          # not measured: the judge looks for harm, not proof
         return None
     fell = float(was['level_rel_db']) - float(now['level_rel_db'])
-    need = notch_need_db(fix)
+    need = NOTCH_MIN_FALL_DB
     if fell >= need:
         return None
     return (f'The ring at {hz:g} Hz only fell {fell:.1f} dB (needs {need:g} dB).',
@@ -329,12 +316,10 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
 
 
 def stem_thresholds() -> dict:
-    return {'notch_min_fall_db': NOTCH_MIN_FALL_DB, 'notch_depth_share': NOTCH_DEPTH_SHARE,
-            'notch_need_db': (f'static: min({NOTCH_MIN_FALL_DB:g}, {NOTCH_DEPTH_SHARE:g} x notch depth); '
-                              f'dynamic: min({NOTCH_MIN_FALL_DB:g}, {DYNAMIC_NOTCH_RANGE_SHARE:g} x range)'),
-            'notch_measure': ('level in each notch -3 dB bandwidth (hz +- hz/2Q, 1.5 Hz bins) '
+    return {'notch_min_fall_db': NOTCH_MIN_FALL_DB,
+            'notch_need_db': f'static and dynamic: ring falls >= {NOTCH_MIN_FALL_DB:g} dB',
+            'notch_measure': ('level at the notch centre (hz +- 1/24 octave, 1.5 Hz bins) '
                               'minus broadband level'),
-            'dynamic_notch_range_share': DYNAMIC_NOTCH_RANGE_SHARE,
             'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB, 'low_cut_below_share': LOW_CUT_BELOW,
             'high_cut_min_fall_db': HIGH_CUT_MIN_FALL_DB, 'high_cut_from': HIGH_CUT_FROM,
             'cut_unmeasurable_below_rel_db': REAL_BAND_REL_DB,

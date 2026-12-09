@@ -151,7 +151,7 @@ def test_probe_ignores_energy_removed_far_below(tmp_path):
     assert abs(with_rumble - without) < 1.5
 
 
-# ---- R32: a notch's job is measured in its own -3 dB bandwidth (hz/Q) ------------------
+# ---- R33: a notch's job is measured at its centre (+-1/24 octave) on fine frames ----------
 def _peaking(x, sr, hz, gain_db, q):
     from scipy import signal as sg
     A = 10 ** (gain_db / 40)
@@ -173,41 +173,55 @@ def _notch_wavs(tmp_path, hz, gain_db=-2.5, q=8):
     return src, out
 
 
-def _theory_band_fall(hz, gain_db, q, sr=48000):
+def _theory_centre_fall(hz, gain_db, q, sr=48000):
+    """Power-average fall of the peaking filter over hz x 2^(+-1/24)."""
     from scipy import signal as sg
     A = 10 ** (gain_db / 40)
     w0 = 2 * np.pi * hz / sr
     alpha = np.sin(w0) / (2 * q)
     b = [1 + alpha * A, -2 * np.cos(w0), 1 - alpha * A]
     a = [1 + alpha / A, -2 * np.cos(w0), 1 - alpha / A]
-    f = np.linspace(hz - hz / (2 * q), hz + hz / (2 * q), 2001)
+    f = np.linspace(hz * 2 ** (-1 / 24), hz * 2 ** (1 / 24), 2001)
     _, h = sg.freqz(b, a, worN=f, fs=sr)
     return -10 * np.log10((np.abs(h) ** 2).mean())
 
 
-@pytest.mark.parametrize('hz', [311, 744])
-def test_probe_in_notch_bandwidth_matches_the_filter(tmp_path, hz):
-    # R32: measured in the notch's own bandwidth on long frames, the fall is what the filter
-    # actually does there (power average over hz +- hz/2Q), within 0.15 dB.
+def _fine_fall(src, out, hz):
     from mastering_lab.premaster_measure import probe
+    return (probe(src, [hz], fine=True)[float(hz)]['level_rel_db']
+            - probe(out, [hz], fine=True)[float(hz)]['level_rel_db'])
+
+
+@pytest.mark.parametrize('hz', [311, 744])
+def test_fine_probe_at_notch_centre_matches_the_filter(tmp_path, hz):
+    # R33: on long frames (1.5 Hz bins) the +-1/24 octave band at 311 Hz spans ~17 bins, so
+    # the measured fall is what the filter does there, within 0.15 dB.
     src, out = _notch_wavs(tmp_path, hz)
-    fell = probe(src, [hz], q={hz: 8})[float(hz)]['level_rel_db'] - probe(out, [hz], q={hz: 8})[float(hz)]['level_rel_db']
-    assert abs(fell - _theory_band_fall(hz, -2.5, 8)) < 0.15, (fell, _theory_band_fall(hz, -2.5, 8))
+    fell = _fine_fall(src, out, hz)
+    assert abs(fell - _theory_centre_fall(hz, -2.5, 8)) < 0.15, (fell, _theory_centre_fall(hz, -2.5, 8))
 
 
-@pytest.mark.xfail(strict=True, reason='R32 test as written: a -2.5 dB Q8 peaking cut averages '
-                   'only 1.94 dB over hz +- hz/2Q (its edges sit at -1.2 dB), so 2 dB is out of '
-                   'reach of an exact measure. Needs a ruling; see task-13-report fix round 3.')
-@pytest.mark.parametrize('hz', [311, 744])
-def test_probe_in_notch_bandwidth_sees_a_2_5db_q8_notch(tmp_path, hz):
+def _judge_notch(src, out, hz, gain_db):
+    from mastering_lab.premaster_judge import judge_stem
     from mastering_lab.premaster_measure import probe
-    sr = 48000
-    rng = np.random.default_rng(11)
-    x = pinkish(sr * 6, rng)
-    st = np.column_stack([x, x])
-    src, out = tmp_path / 'src.wav', tmp_path / 'out.wav'
-    sf.write(src, st, sr, subtype='FLOAT')
-    sf.write(out, _peaking(st, sr, hz, -2.5, 8), sr, subtype='FLOAT')
-    was = probe(src, [hz], q={hz: 8})[float(hz)]['level_rel_db']
-    now = probe(out, [hz], q={hz: 8})[float(hz)]['level_rel_db']
-    assert was - now >= 2.0, was - now
+    fix = {'id': 'S:notch:1', 'action': 'notch', 'family': 'notch',
+           'params': {'hz': float(hz), 'gain_db': gain_db, 'q': 8.0}}
+    before = {'resonances': [], 'notch_probe': probe(src, [hz], fine=True)}
+    after = {'resonances': [], 'notch_probe': probe(out, [hz], fine=True)}
+    return judge_stem(before, after, [fix])
+
+
+@pytest.mark.parametrize('hz', [311, 744])
+def test_2_5db_q8_notch_on_a_synthetic_stem_is_kept(tmp_path, hz):
+    # R33 (re-targets R32's unreachable >= 2 dB test): the -2.5 dB Q8 notch does its job.
+    src, out = _notch_wavs(tmp_path, hz, gain_db=-2.5)
+    assert _fine_fall(src, out, hz) >= 1.0
+    res = _judge_notch(src, out, hz, -2.5)
+    assert res['keep'] == ['notch'] and res['drop'] == []
+
+
+@pytest.mark.parametrize('hz', [311, 744])
+def test_0db_notch_on_a_synthetic_stem_is_dropped(tmp_path, hz):
+    src, out = _notch_wavs(tmp_path, hz, gain_db=0.0)
+    res = _judge_notch(src, out, hz, 0.0)
+    assert res['keep'] == [] and [d['family'] for d in res['drop']] == ['notch']
