@@ -13,13 +13,18 @@ from scipy import signal
 from .premaster_measure import CENTRES
 
 # ---- thresholds (recorded in the report) ----------------------------------------
-NOTCH_MIN_FALL_DB = 3.0          # the targeted ring's prominence must fall min(this, ...
-NOTCH_DEPTH_SHARE = 0.8          # ... this share of the notch's own depth) (ruling R16)
-LOW_CUT_MIN_FALL_DB = 3.0        # energy below the low cut must fall at least this much
+JUDGE_VERSION = 'judge-v2'       # R25-R28: ring attribution, ring level, low cut below 0.7 x
+NOTCH_MIN_FALL_DB = 3.0          # the ring's narrow-band level (vs broadband) must fall min(this, ...
+NOTCH_DEPTH_SHARE = 0.8          # ... this share of a static notch's depth) (ruling R16)
+DYNAMIC_NOTCH_RANGE_SHARE = 0.5  # ... or this share of a dynamic notch's range: part-time (R26)
+LOW_CUT_MIN_FALL_DB = 3.0        # energy below LOW_CUT_BELOW x the cutoff must fall this much
+LOW_CUT_BELOW = 0.7              # (R27) just under the cutoff the slope barely bites
 HIGH_CUT_MIN_FALL_DB = 6.0       # bass bleed (bands >= 1.25 x cut) must fall at least this much
 HIGH_CUT_FROM = 1.25             # high_cut judged on bands >= 1.25 x its frequency (1 kHz -> 1.25 kHz)
 CLIP_DBFS = -0.1                 # a print peaking at or above this clips
-NEW_RESONANCE_DB = 12.0          # a new ring this prominent is harm
+NEW_RESONANCE_DB = 12.0          # a new ring this prominent is harm ...
+NEW_RESONANCE_RISE_DB = 3.0      # ... if at least this much more prominent than in the source (R25)
+RING_SPAN_OCT = 0.5              # a new ring is blamed on EQ moves centred within +-this octave (R25)
 RING_TOLERANCE = 0.03            # rings within 3 % (or 6 Hz) are the same ring
 WIDTH_MIN_HZ = 250.0
 WIDTH_MAX_MONO_LOSS_DB = 1.0
@@ -31,6 +36,8 @@ FAMILY = {'level': 'level', 'low_cut': 'cut', 'high_cut': 'cut', 'notch': 'notch
           'notch_dynamic': 'notch', 'deharsh_dynamic': 'deharsh', 'bell': 'tone', 'high_shelf': 'tone',
           'expand': 'dynamics', 'compress': 'dynamics', 'saturation': 'saturation', 'width': 'width'}
 CORRECTIVE = ('notch', 'cut')
+# R25: moves centred on a frequency (cuts and shelves have no centre; cuts are judged by their job)
+CENTRED_EQ_ACTIONS = ('bell', 'notch', 'notch_dynamic', 'deharsh_dynamic')
 CLARITY_SYSTEMS = ('car', 'phone', 'earbuds')
 
 
@@ -45,6 +52,12 @@ def _same_ring(a, b):
 def _prominence(resonances, hz):
     hits = [float(p) for f, p in (resonances or []) if _same_ring(hz, f)]
     return max(hits) if hits else None
+
+
+def _probe_at(m, hz):
+    """The judge probe (premaster_measure.probe) for this ring, or None when not measured."""
+    hits = [v for f, v in ((m or {}).get('probe') or {}).items() if _same_ring(hz, f)]
+    return hits[0] if hits else None
 
 
 def _energy(bands, keep):
@@ -63,23 +76,26 @@ def _hz(v):
 
 
 def notch_need_db(fix) -> float:
-    """How far the ring must fall: min(3 dB, 0.8 x the notch depth).
-
-    Depth is gain_db for a static `notch`, range_db for `notch_dynamic` (premaster_rules)."""
+    """How far the ring level must fall: min(3 dB, 0.8 x depth) for a static `notch` (R16),
+    min(3 dB, 0.5 x range) for a `notch_dynamic`, which acts part-time (R26)."""
     p = fix.get('params') or {}
-    depth = p.get('range_db') if fix.get('action') == 'notch_dynamic' else p.get('gain_db')
+    if fix.get('action') == 'notch_dynamic':
+        depth, share = p.get('range_db'), DYNAMIC_NOTCH_RANGE_SHARE
+    else:
+        depth, share = p.get('gain_db'), NOTCH_DEPTH_SHARE
     if depth is None:
         return NOTCH_MIN_FALL_DB
-    return round(min(NOTCH_MIN_FALL_DB, NOTCH_DEPTH_SHARE * abs(float(depth))), 3)
+    return round(min(NOTCH_MIN_FALL_DB, share * abs(float(depth))), 3)
 
 
 def _check_notch(before, after, fix):
+    """R26: the narrow-band level at the ring, relative to the stem's broadband level, must
+    fall. Not prominence against a smoothed baseline: other EQ moves (a low cut) shift that."""
     hz = float(fix['params']['hz'])
-    was = _prominence(before.get('resonances'), hz)
-    now = _prominence(after.get('resonances'), hz)
-    if was is None or now is None:          # not measurable before, or gone below detection after
+    was, now = _probe_at(before, hz), _probe_at(after, hz)
+    if was is None or now is None:          # not measured: the judge looks for harm, not proof
         return None
-    fell = was - now
+    fell = float(was['level_rel_db']) - float(now['level_rel_db'])
     need = notch_need_db(fix)
     if fell >= need:
         return None
@@ -90,8 +106,9 @@ def _check_notch(before, after, fix):
 def _check_cut(before, after, fix):
     hz = float(fix['params']['hz'])
     if fix['action'] == 'low_cut':
-        keep, need = (lambda c: c < hz), LOW_CUT_MIN_FALL_DB
-        en_where, fr_where = f'below {_hz(hz)}', f'sous {_hz(hz)}'
+        edge = round(LOW_CUT_BELOW * hz, 1)
+        keep, need = (lambda c: c < edge), LOW_CUT_MIN_FALL_DB
+        en_where, fr_where = f'below {_hz(edge)}', f'sous {_hz(edge)}'
     else:
         edge = HIGH_CUT_FROM * hz
         keep, need = (lambda c: c >= edge), HIGH_CUT_MIN_FALL_DB
@@ -106,17 +123,49 @@ def _check_cut(before, after, fix):
             f'L\'energie {fr_where} n\'a baisse que de {fell:.1f} dB (il faut {need:g} dB).')
 
 
-def _harm(before, after):
-    """Harm any character family may have caused: clipping or a new strong ring."""
+def _clips(before, after):
+    """Broadband harm any character family may have caused: clipping."""
     peak_a, peak_b = after.get('peak_dbfs'), before.get('peak_dbfs')
     if peak_a is not None and peak_a >= CLIP_DBFS and (peak_b is None or peak_a > peak_b):
         return (f'The print clips (peak {peak_a:+.1f} dBFS).',
                 f'Le rendu sature (crete {peak_a:+.1f} dBFS).')
-    for hz, prom in after.get('resonances') or []:
-        if prom >= NEW_RESONANCE_DB and _prominence(before.get('resonances'), hz) is None:
-            return (f'A new ring appeared at {hz:g} Hz ({prom:g} dB).',
-                    f'Une nouvelle resonance est apparue a {hz:g} Hz ({prom:g} dB).')
     return None
+
+
+def _source_prominence(before, hz):
+    p = _probe_at(before, hz)
+    if p is not None:
+        return float(p['prom_db'])
+    return _prominence(before.get('resonances'), hz)
+
+
+def _new_rings(before, after):
+    """R25: rings in the print at least NEW_RESONANCE_DB prominent and at least
+    NEW_RESONANCE_RISE_DB more prominent than the source at that frequency. A ring whose own
+    level (vs broadband) did not rise is not new: only the smoothed baseline around it fell."""
+    out = []
+    for hz, prom in after.get('resonances') or []:
+        if float(prom) < NEW_RESONANCE_DB:
+            continue
+        p, q = _probe_at(after, hz), _probe_at(before, hz)
+        if p is not None and q is not None and float(p['level_rel_db']) <= float(q['level_rel_db']):
+            continue        # its level did not rise: the baseline around it moved, not the ring
+        now = float(p['prom_db']) if p is not None else float(prom)
+        was = _source_prominence(before, hz)
+        if was is None or now - was >= NEW_RESONANCE_RISE_DB:
+            out.append((float(hz), float(prom)))
+    return out
+
+
+def _spans(fix, hz) -> bool:
+    """A bell, notch or de-harsh band centred within +-1/2 octave of the ring (R25)."""
+    if fix.get('action') not in CENTRED_EQ_ACTIONS:
+        return False
+    try:
+        centre = float((fix.get('params') or {})['hz'])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return centre > 0 and abs(np.log2(float(hz) / centre)) <= RING_SPAN_OCT
 
 
 def _check_width(before, after):
@@ -153,18 +202,31 @@ def judge_stem(before: dict, after: dict, fixes: list) -> dict:
             why = None            # unmeasurable: the judge looks for harm, not proof
         if why:
             reasons[fam] = why
-    harm = _harm(before, after)
+    notes = []
+    # R25: a new ring is blamed only on the EQ families centred near it (corrective included);
+    # saturation, dynamics and width are never blamed for a ring.
+    for hz, prom in _new_rings(before, after):
+        why = (f'A new ring appeared at {hz:g} Hz ({prom:g} dB).',
+               f'Une nouvelle resonance est apparue a {hz:g} Hz ({prom:g} dB).')
+        blamed = list(dict.fromkeys(_family(f) for f in fixes if _spans(f, hz)))
+        if not blamed:
+            notes.append(f'A new ring at {hz:g} Hz ({prom:g} dB) matches no EQ move within '
+                         f'1/2 octave; all fixes kept.')
+        for fam in blamed:
+            reasons.setdefault(fam, why)
+    clip = _clips(before, after)
     width = _check_width(before, after) if 'width' in families else None
     for fam in families:
         if fam in reasons or fam in CORRECTIVE:
             continue
         if fam == 'width' and width:
             reasons[fam] = width
-        elif harm and fam != 'level':
-            reasons[fam] = harm
+        elif clip and fam != 'level':
+            reasons[fam] = clip
     return {'keep': [f for f in families if f not in reasons],
             'drop': [{'family': f, 'reason_en': reasons[f][0], 'reason_fr': reasons[f][1]}
-                     for f in families if f in reasons]}
+                     for f in families if f in reasons],
+            'notes': notes}
 
 
 def mono_fold_loss(path) -> dict:
@@ -262,8 +324,14 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
 
 def stem_thresholds() -> dict:
     return {'notch_min_fall_db': NOTCH_MIN_FALL_DB, 'notch_depth_share': NOTCH_DEPTH_SHARE,
-            'notch_need_db': f'min({NOTCH_MIN_FALL_DB:g}, {NOTCH_DEPTH_SHARE:g} x notch depth)', 'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB,
+            'notch_need_db': (f'static: min({NOTCH_MIN_FALL_DB:g}, {NOTCH_DEPTH_SHARE:g} x notch depth); '
+                              f'dynamic: min({NOTCH_MIN_FALL_DB:g}, {DYNAMIC_NOTCH_RANGE_SHARE:g} x range)'),
+            'notch_measure': 'narrow-band level at the ring (+-1/24 oct) minus broadband level',
+            'dynamic_notch_range_share': DYNAMIC_NOTCH_RANGE_SHARE,
+            'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB, 'low_cut_below_share': LOW_CUT_BELOW,
             'high_cut_min_fall_db': HIGH_CUT_MIN_FALL_DB, 'high_cut_from': HIGH_CUT_FROM,
             'cut_unmeasurable_below_rel_db': REAL_BAND_REL_DB,
             'clip_dbfs': CLIP_DBFS, 'new_resonance_db': NEW_RESONANCE_DB,
+            'new_resonance_rise_db': NEW_RESONANCE_RISE_DB, 'ring_span_octaves': RING_SPAN_OCT,
+            'judge_version': JUDGE_VERSION,
             'width_max_mono_loss_db': WIDTH_MAX_MONO_LOSS_DB, 'width_min_hz': WIDTH_MIN_HZ}

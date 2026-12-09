@@ -103,9 +103,10 @@ def _summary(report):
     for name, s in report['stems'].items():
         moves = [f"{a.get('action')}{'' if a.get('plugin') is None else ' [' + str(a.get('plugin')) + ']'}"
                  for a in s.get('applied') or []]
-        dropped = [d.get('family') for d in s.get('dropped') or []]
+        dropped = [f"{d.get('family')} ({d.get('reason_en')})" for d in s.get('dropped') or []]
         lines.append(f'  {name} ({s.get("role")}): {", ".join(moves) or "nothing"}'
-                     + (f'; dropped {dropped}' if dropped else ''))
+                     + (f'; dropped {dropped}' if dropped else '')
+                     + (f'; notes {s.get("judge_notes")}' if s.get('judge_notes') else ''))
     return '\n'.join(lines)
 
 
@@ -222,4 +223,5 @@ def test_first_run_time(runs):
 
 def test_cached_run_time(runs):
     assert runs['second']['report'].get('mode') == 'full'
+    assert runs['second']['report'] == runs['first']['report']      # R28: the same report
     assert runs['second']['wall_s'] < CACHED_RUN_MAX_S, f"cached run {runs['second']['wall_s']:.1f} s"

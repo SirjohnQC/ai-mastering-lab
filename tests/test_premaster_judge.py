@@ -26,60 +26,85 @@ def _families(res, key):
     return [d['family'] for d in res[key]] if key == 'drop' else list(res[key])
 
 
-# ---- notch: the ring's prominence must fall >= 3 dB ----------------------------
-def test_notch_kept_when_ring_falls_3db():
-    before = _measure(resonances=[[744, 14.0]])
-    after = _measure(resonances=[[744, 10.5]])
-    res = judge_stem(before, after, [_fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8)])
+# ---- notch (R26): narrow-band level at the ring vs broadband must fall ------------
+def _probe(hz, level, prom=10.0):
+    return {float(hz): {'level_rel_db': level, 'prom_db': prom}}
+
+
+def _notch_case(hz, before_level, after_level, fix):
+    before = _measure(resonances=[[hz, 14.0]], probe=_probe(hz, before_level))
+    after = _measure(resonances=[[hz, 14.0]], probe=_probe(hz, after_level))
+    return judge_stem(before, after, [fix])
+
+
+def test_notch_kept_when_ring_level_falls_3db():
+    res = _notch_case(744, -20.0, -23.0, _fix('notch', 'notch', hz=744, gain_db=-4, q=8))
     assert res['keep'] == ['notch'] and res['drop'] == []
 
 
-def test_notch_kept_when_ring_no_longer_detected():
-    res = judge_stem(_measure(resonances=[[744, 14.0]]), _measure(resonances=[]),
-                     [_fix('notch', 'notch', hz=744, gain_db=-2.5, q=8)])
-    assert res['keep'] == ['notch']
-
-
-def test_notch_dropped_when_ring_barely_moves():
-    before = _measure(resonances=[[744, 14.0]])
-    after = _measure(resonances=[[745, 12.5]])
-    res = judge_stem(before, after, [_fix('notch', 'notch', hz=744, gain_db=-2.5, q=8)])
+def test_notch_dropped_when_ring_level_barely_moves():
+    res = _notch_case(744, -20.0, -20.5, _fix('notch', 'notch', hz=744, gain_db=-2.5, q=8))
     assert res['keep'] == []
     (d,) = res['drop']
     assert d['family'] == 'notch' and '744' in d['reason_en'] and d['reason_fr']
 
 
-# R16: the ring must fall min(3 dB, 0.8 x the notch's own depth).
+def test_notch_ignores_prominence_against_smoothed_baseline():
+    # The old measure: prominence rose 8 dB because a nearby low cut lowered the baseline.
+    # R26 judges the level at the ring, which fell as the notch asked.
+    before = _measure(resonances=[[311, 10.0]], probe=_probe(311, -20.0, prom=10.0))
+    after = _measure(resonances=[[311, 18.3]], probe=_probe(311, -22.2, prom=18.3))
+    res = judge_stem(before, after, [_fix('notch', 'notch', hz=311, gain_db=-2.5, q=8)])
+    assert res['keep'] == ['notch']
+
+
+def test_notch_without_probe_is_unmeasurable_and_kept():
+    res = judge_stem(_measure(resonances=[[744, 14.0]]), _measure(resonances=[[744, 14.0]]),
+                     [_fix('notch', 'notch', hz=744, gain_db=-2.5, q=8)])
+    assert res['keep'] == ['notch']
+
+
+# R16 for static notches: fall >= min(3 dB, 0.8 x depth).
 def test_static_notch_2_5db_kept_on_2_1db_fall():
-    res = judge_stem(_measure(resonances=[[990, 14.0]]), _measure(resonances=[[990, 11.9]]),
-                     [_fix('notch', 'notch', hz=990, gain_db=-2.5, q=8)])
+    res = _notch_case(990, -20.0, -22.1, _fix('notch', 'notch', hz=990, gain_db=-2.5, q=8))
     assert res['keep'] == ['notch'] and res['drop'] == []
 
 
 def test_static_notch_2_5db_dropped_on_1db_fall():
-    res = judge_stem(_measure(resonances=[[990, 14.0]]), _measure(resonances=[[990, 13.0]]),
-                     [_fix('notch', 'notch', hz=990, gain_db=-2.5, q=8)])
+    res = _notch_case(990, -20.0, -21.0, _fix('notch', 'notch', hz=990, gain_db=-2.5, q=8))
     (d,) = res['drop']
     assert d['family'] == 'notch' and 'needs 2 dB' in d['reason_en'] and 'il faut 2 dB' in d['reason_fr']
 
 
-def test_dynamic_notch_4db_kept_on_3db_fall():
-    res = judge_stem(_measure(resonances=[[744, 14.0]]), _measure(resonances=[[744, 11.0]]),
-                     [_fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30)])
+# R26 for dynamic notches: they act part-time, so fall >= min(3 dB, 0.5 x range).
+def test_dynamic_notch_4db_kept_on_2db_fall():
+    res = _notch_case(744, -20.0, -22.0,
+                      _fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30))
     assert res['keep'] == ['notch']
 
 
-def test_dynamic_notch_4db_dropped_below_3db_fall():
-    res = judge_stem(_measure(resonances=[[744, 14.0]]), _measure(resonances=[[744, 11.3]]),
-                     [_fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30)])
-    assert [d['family'] for d in res['drop']] == ['notch'] and 'needs 3 dB' in res['drop'][0]['reason_en']
+def test_dynamic_notch_4db_dropped_below_2db_fall():
+    res = _notch_case(744, -20.0, -21.5,
+                      _fix('notch_dynamic', 'notch', hz=744, range_db=-4, q=8, threshold_db=-30))
+    assert [d['family'] for d in res['drop']] == ['notch'] and 'needs 2 dB' in res['drop'][0]['reason_en']
+
+
+def test_notch_need_rules():
+    from mastering_lab.premaster_judge import notch_need_db
+    assert notch_need_db(_fix('notch', 'notch', hz=1, gain_db=-2.5)) == 2.0
+    assert notch_need_db(_fix('notch', 'notch', hz=1, gain_db=-6)) == 3.0
+    assert notch_need_db(_fix('notch_dynamic', 'notch', hz=1, range_db=-4)) == 2.0
+    assert notch_need_db(_fix('notch_dynamic', 'notch', hz=1, range_db=-8)) == 3.0
 
 
 def test_stem_thresholds_record_the_notch_rule():
     from mastering_lab.premaster_judge import stem_thresholds
     t = stem_thresholds()
     assert t['notch_min_fall_db'] == 3.0 and t['notch_depth_share'] == 0.8
+    assert t['dynamic_notch_range_share'] == 0.5
     assert 'notch depth' in t['notch_need_db']
+    assert t['low_cut_below_share'] == 0.7 and t['new_resonance_rise_db'] == 3.0
+    assert t['ring_span_octaves'] == 0.5
 
 
 # ---- cut: energy below the low cut must fall >= 3 dB -----------------------------
@@ -95,6 +120,26 @@ def test_low_cut_dropped_when_energy_below_unchanged():
     after = _measure(bands_rel={c: (-11.0 if c < 120 else -10.0) for c in CENTRES})
     res = judge_stem(before, after, [_fix('low_cut', 'cut', hz=120, slope=24)])
     assert _families(res, 'drop') == ['cut'] and res['keep'] == []
+
+
+def test_low_cut_judged_below_0_7_of_cutoff():
+    # R27: just under the cutoff the slope barely bites; only < 0.7 x 120 = 84 Hz counts.
+    after = _measure(bands_rel={c: (-14.0 if c < 84 else (-10.5 if c < 120 else -10.0)) for c in CENTRES})
+    res = judge_stem(_measure(), after, [_fix('low_cut', 'cut', hz=120, slope=24)])
+    assert res['keep'] == ['cut']
+
+
+def test_low_cut_dropped_when_energy_below_0_7_cutoff_unchanged():
+    after = _measure(bands_rel={c: (-11.0 if c < 84 else (-16.0 if c < 120 else -10.0)) for c in CENTRES})
+    res = judge_stem(_measure(), after, [_fix('low_cut', 'cut', hz=120, slope=24)])
+    assert _families(res, 'drop') == ['cut']
+    assert '84' in res['drop'][0]['reason_en']
+
+
+def test_low_cut_kept_when_no_band_below_0_7_cutoff():
+    # Drums at 35 Hz: nothing measurable below 24.5 Hz.
+    res = judge_stem(_measure(), _measure(), [_fix('low_cut', 'cut', hz=35, slope=24)])
+    assert res['keep'] == ['cut']
 
 
 def test_low_cut_kept_when_nothing_real_below_it():
@@ -144,18 +189,62 @@ def test_character_not_blamed_for_clipping_already_in_source():
     assert res['keep'] == ['saturation']
 
 
-@pytest.mark.parametrize('action,family,params', CHARACTER)
-def test_character_dropped_on_new_resonance(action, family, params):
-    before = _measure(resonances=[[744, 14.0]])
-    after = _measure(resonances=[[744, 14.0], [2100, 12.5]])
-    res = judge_stem(before, after, [_fix(action, family, **params)])
-    assert _families(res, 'drop') == [family]
-    assert '2100' in res['drop'][0]['reason_en']
+# ---- R25: a new ring is harm only if 3 dB more prominent than in the source, and only
+# blamed on EQ families centred within +-1/2 octave of it --------------------------------
+def _ring_case(fixes, before_prom=None, after_prom=14.0, hz=2100):
+    probe_b = {} if before_prom is None else {float(hz): {'level_rel_db': -30.0, 'prom_db': before_prom}}
+    before = _measure(resonances=[], probe=probe_b)
+    after = _measure(resonances=[[hz, after_prom]],
+                     probe={float(hz): {'level_rel_db': -28.0, 'prom_db': after_prom}})
+    return judge_stem(before, after, fixes)
 
 
-def test_character_kept_when_new_peak_is_below_12db():
-    after = _measure(resonances=[[2100, 11.0]])
-    res = judge_stem(_measure(), after, [_fix('bell', 'tone', hz=3500, gain_db=1.5, q=0.7)])
+def test_new_ring_blamed_on_bell_within_half_octave():
+    res = _ring_case([_fix('bell', 'tone', hz=2500, gain_db=1.5, q=0.7)], before_prom=6.0)
+    assert _families(res, 'drop') == ['tone'] and '2100' in res['drop'][0]['reason_en']
+
+
+def test_new_ring_not_blamed_on_bell_beyond_half_octave():
+    res = _ring_case([_fix('bell', 'tone', hz=3500, gain_db=1.5, q=0.7)], before_prom=6.0)
+    assert res['keep'] == ['tone'] and res['drop'] == []
+    assert res['notes'] and '2100' in res['notes'][0]
+
+
+@pytest.mark.parametrize('action,family,params', [
+    ('saturation', 'saturation', {'style': 'tape', 'drive': 0.6, 'mix': 0.12}),
+    ('compress', 'dynamics', {'threshold_rel_db': 2, 'ratio': 2}),
+    ('expand', 'dynamics', {'threshold_rel_db': -22, 'depth_db': -6}),
+    ('width', 'width', {'blend': 0.18})])
+def test_new_ring_never_blamed_on_broadband_families(action, family, params):
+    res = _ring_case([_fix(action, family, **params)], before_prom=6.0)
+    assert res['keep'] == [family]
+    assert res['notes']
+
+
+def test_ring_only_2db_more_prominent_than_source_is_not_new():
+    res = _ring_case([_fix('bell', 'tone', hz=2100, gain_db=1.5, q=0.7)], before_prom=12.5, after_prom=14.5)
+    assert res['keep'] == ['tone'] and not res['notes']
+
+
+def test_ring_3db_more_prominent_than_source_is_new():
+    res = _ring_case([_fix('deharsh_dynamic', 'deharsh', hz=2000, range_db=-3, q=2)],
+                     before_prom=11.0, after_prom=14.0)
+    assert _families(res, 'drop') == ['deharsh']
+
+
+def test_new_ring_blamed_only_on_the_spanning_family():
+    fixes = [_fix('bell', 'tone', hz=3500, gain_db=1.5, q=0.7),
+             _fix('notch', 'notch', hz=2000, gain_db=-2.5, q=8),
+             _fix('saturation', 'saturation', style='tape', drive=0.6, mix=0.12)]
+    res = _ring_case(fixes, before_prom=6.0)
+    assert _families(res, 'drop') == ['notch']
+    assert set(res['keep']) == {'tone', 'saturation'}
+
+
+def test_new_ring_without_source_probe_falls_back_to_source_ring_list():
+    before = _measure(resonances=[[2100, 13.0]])
+    after = _measure(resonances=[[2100, 14.0]])
+    res = judge_stem(before, after, [_fix('bell', 'tone', hz=2100, gain_db=1.5, q=0.7)])
     assert res['keep'] == ['tone']
 
 
@@ -268,3 +357,25 @@ def test_mix_report_records_thresholds():
     res = _mix_judge(_clar(6), _clar(6))
     assert res['thresholds']['clarity_drop_db'] == MARGIN
     assert res['thresholds']['peak_rise_db'] == 3.0
+
+
+def test_ring_whose_level_did_not_rise_is_not_new():
+    # Prominence up 5 dB only because the baseline around it fell: the ring itself got quieter.
+    before = _measure(resonances=[], probe={2100.0: {'level_rel_db': -25.0, 'prom_db': 9.0}})
+    after = _measure(resonances=[[2100, 14.0]], probe={2100.0: {'level_rel_db': -25.5, 'prom_db': 14.0}})
+    res = judge_stem(before, after, [_fix('bell', 'tone', hz=2100, gain_db=1.5, q=0.7)])
+    assert res['keep'] == ['tone'] and not res['notes']
+
+
+def test_new_ring_not_blamed_on_a_low_cut():
+    # A cut's slope lowers the baseline next to a harmonic; it has no centre to span a ring.
+    before = _measure(resonances=[], probe={223.0: {'level_rel_db': -10.0, 'prom_db': 6.0}})
+    after = _measure(resonances=[[223, 14.0]], probe={223.0: {'level_rel_db': -9.0, 'prom_db': 14.0}},
+                     bands_rel={c: (-20.0 if c < 126 else -10.0) for c in CENTRES})
+    res = judge_stem(before, after, [_fix('low_cut', 'cut', hz=180, slope=24)])
+    assert res['keep'] == ['cut'] and res['notes']
+
+
+def test_new_ring_not_blamed_on_a_shelf():
+    res = _ring_case([_fix('high_shelf', 'tone', hz=2000, gain_db=-1.0)], before_prom=6.0)
+    assert res['keep'] == ['tone'] and res['notes']

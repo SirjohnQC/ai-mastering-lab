@@ -1,6 +1,6 @@
 # AI pre-master per stem (v0.32.0)
 
-Status: prepared, not merged. The acceptance check below misses three of its targets, and the owner's listening check has not been done yet.
+Status: prepared, not merged. The acceptance numbers below are from before the judge and cache fixes (R25 to R28). The re-run after those fixes has not finished yet: the system stopped it for low memory. The owner's listening check has not been done yet.
 
 ## What the owner sees
 - ALBUM page: an **AI pre-master** switch, on by default and saved in settings. With it on, each stem is cleaned before the mix. With it off, songs are produced exactly as in v0.31.0. Changing the switch marks masters as needing a re-produce, and the next step says so.
@@ -56,9 +56,15 @@ What was kept per stem:
 - Synth: low cut (Pro-Q 4). Notches dropped ("ring at 369 Hz only fell -9.5 dB").
 - Other: muted.
 
-Why the three misses (for the next fix, not changed in this release):
+Why the three misses (fixed since by rulings R25 to R28, see below; numbers to be re-measured):
 - The lead vocal width and the mix mid-cut depend on the lead vocal and the ring notches, which the stem judge dropped. A negative "fall" (-8.3, -9.5 dB) means the measured ring prominence went up after the notch; the ring is measured against the smoothed spectrum, and a nearby low cut lowers that baseline. The "new ring at 369 Hz" on the lead vocal is blamed on every character family at once.
 - Only the stem prints are cached. The second run still measures every stem and renders two balanced premixes.
+
+## Judge and cache fixes (R25 to R28)
+- R25: a new ring counts only if it is at least 3 dB more prominent than in the source at that frequency, and its own level rose. It is blamed only on a bell, notch or de-harsh band centred within 1/2 octave of it. Saturation, compression, expansion and width are only blamed for clipping (and width for the mono fold-down). If no band is near, all fixes are kept and the stem gets a note.
+- R26: a notch is judged on the level at the ring (+-1/24 octave) relative to the stem's broadband level, not on prominence. Static notches must fall min(3, 0.8 x depth) dB; dynamic notches min(3, 0.5 x range) dB.
+- R27: a low cut is judged on the energy below 0.7 x its frequency (3 dB); nothing real there means kept.
+- R28: the whole result is cached by the pre-master signature (plus track gains, the owner's saturation choices and the judge settings). An identical second run returns the same report. Fallbacks and errors are not cached.
 
 ## Second run with Hermes on (reported, not gated)
 Hermes answered for 6 of 7 stems (`partial`); the bass answer was rejected ("missing candidate id 3 Bass:saturation:1"), so the bass used the rule defaults. What Hermes changed against the rule defaults:

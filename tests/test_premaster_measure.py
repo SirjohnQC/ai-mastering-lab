@@ -112,3 +112,39 @@ class PremasterMeasureTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ---- R26: ring probe (narrow-band level vs broadband, loudness-independent) ------------
+def _probe_wavs(tmp, gain_ring=1.0, scale=1.0, low_rumble=0.0):
+    sr = 48000
+    n = sr * 3
+    t = np.arange(n) / sr
+    rng = np.random.default_rng(5)
+    x = pinkish(n, rng) + 0.05 * gain_ring * np.sin(2 * np.pi * 744 * t) + low_rumble * np.sin(2 * np.pi * 40 * t)
+    p = Path(tmp) / f'p-{gain_ring}-{scale}-{low_rumble}.wav'
+    sf.write(p, np.column_stack([x, x]) * scale, sr, subtype='FLOAT')
+    return p
+
+
+def test_probe_level_is_loudness_independent(tmp_path):
+    from mastering_lab.premaster_measure import probe
+    a = probe(_probe_wavs(tmp_path), [744])[744]
+    b = probe(_probe_wavs(tmp_path, scale=0.25), [744])[744]
+    assert abs(a['level_rel_db'] - b['level_rel_db']) < 0.05
+    assert a['prom_db'] > 9
+
+
+def test_probe_level_falls_with_the_ring(tmp_path):
+    from mastering_lab.premaster_measure import probe
+    loud = probe(_probe_wavs(tmp_path), [744])[744]['level_rel_db']
+    soft = probe(_probe_wavs(tmp_path, gain_ring=0.5), [744])[744]['level_rel_db']
+    assert loud - soft > 3
+
+
+def test_probe_ignores_energy_removed_far_below(tmp_path):
+    # A low cut removing rumble far below must not make the ring look louder by much
+    # (the old prominence-vs-smoothed-baseline measure moved several dB here).
+    from mastering_lab.premaster_measure import probe
+    with_rumble = probe(_probe_wavs(tmp_path, low_rumble=0.02), [744])[744]['level_rel_db']
+    without = probe(_probe_wavs(tmp_path), [744])[744]['level_rel_db']
+    assert abs(with_rumble - without) < 1.5

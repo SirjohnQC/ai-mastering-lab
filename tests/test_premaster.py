@@ -370,3 +370,111 @@ def test_parts_skips_clarity_when_rates_differ(tmp_path):
     names = [Path(t['file']).stem for t in cfg['tracks']]
     sources = {n: Path(t['file']) for n, t in zip(names, cfg['tracks'])}
     assert _parts(cfg, names, sources, {}) is None
+
+
+# ---- R25/R26: the stem judge gets ring probes; its notes reach the report ---------------
+def test_judge_gets_ring_probes_for_notches_and_print_rings(song, monkeypatch):
+    seen = {}
+    real = premaster.judge_stem
+
+    def judge(before, after, fixes):
+        seen[len(seen)] = (before, after, fixes)
+        return real(before, after, fixes)
+    monkeypatch.setattr(premaster, 'judge_stem', judge)
+    _, report = _run(song)
+    assert report['mode'] == 'full', report.get('error')
+    found = False
+    for before, after, fixes in seen.values():
+        notch_hz = [float(f['params']['hz']) for f in fixes if f['family'] == 'notch']
+        ring_hz = [float(h) for h, _ in after.get('resonances') or []]
+        for hz in notch_hz + ring_hz:
+            assert any(abs(hz - k) < 1e-6 for k in before['probe']), (hz, before['probe'])
+            assert any(abs(hz - k) < 1e-6 for k in after['probe']), (hz, after['probe'])
+            found = True
+    assert found
+
+
+def test_judge_notes_reach_the_report(song, monkeypatch):
+    def judge(before, after, fixes):
+        fams = list(dict.fromkeys(f['family'] for f in fixes))
+        return {'keep': fams, 'drop': [], 'notes': ['A new ring at 369 Hz matches no EQ move']}
+    monkeypatch.setattr(premaster, 'judge_stem', judge)
+    _, report = _run(song)
+    assert report['stems']['Lead Vocals']['judge_notes'] == ['A new ring at 369 Hz matches no EQ move']
+
+
+def test_signature_covers_the_judge_version(song, monkeypatch):
+    base = signature_for(song['folder'], song['root'])
+    monkeypatch.setattr(premaster, 'JUDGE_VERSION', 'judge-test')
+    assert signature_for(song['folder'], song['root']) != base
+
+
+# ---- R28: the whole result is cached by signature ------------------------------------
+def _no_work(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError('should come from the run cache')
+    monkeypatch.setattr(premaster, 'measure_song', boom)
+    monkeypatch.setattr(premaster, 'render_all', boom)
+
+
+def test_identical_second_run_comes_from_the_run_cache(song, monkeypatch):
+    first = _run(song)
+    assert first[1]['mode'] == 'full'
+    _no_work(monkeypatch)
+    second = _run(song)
+    assert second == first
+
+
+def test_run_cache_ignored_when_a_file_is_gone(song, monkeypatch):
+    prepared, report = _run(song)
+    Path(report['after_wav']).unlink()
+    calls = []
+    real = premaster.measure_song
+    monkeypatch.setattr(premaster, 'measure_song', lambda p: calls.append(1) or real(p))
+    again, rep2 = _run(song)
+    assert calls and rep2['mode'] == 'full' and Path(rep2['after_wav']).is_file()
+
+
+def test_run_cache_keyed_by_owner_saturation(song, monkeypatch):
+    _run(song)
+    calls = []
+    real = premaster.measure_song
+    monkeypatch.setattr(premaster, 'measure_song', lambda p: calls.append(1) or real(p))
+    _, rep = _run(song, owner_saturation={'Bass'})
+    assert calls
+    assert all(a['action'] != 'saturation' for a in rep['stems']['Bass']['applied'])
+
+
+def test_hermes_fallback_is_not_cached(song, monkeypatch):
+    def down(payload):
+        raise ConnectionError('Ollama off')
+    _, rep = _run(song, ask=down)
+    assert rep['hermes']['mode'] != 'hermes'
+    calls = []
+    real = premaster.measure_song
+    monkeypatch.setattr(premaster, 'measure_song', lambda p: calls.append(1) or real(p))
+    _run(song, ask=down)
+    assert calls
+
+
+def test_mode_none_is_not_cached(song, monkeypatch):
+    monkeypatch.setattr(premaster, 'judge_mix',
+                        lambda *a, **k: {'ok': False, 'reasons': ['peak'], 'thresholds': {}})
+    _, rep = _run(song)
+    assert rep['mode'] == 'none'
+    assert not list((song['target'] / 'premaster').glob('run-*.json'))
+
+
+def test_render_fallback_is_not_cached(song, monkeypatch):
+    real = premaster.render_all
+
+    def flaky(*a, **k):
+        res = real(*a, **k)
+        for r in res.values():
+            for e in r.get('applied') or []:
+                e['fallback_reason'] = 'Pro-Q 4 timed out'
+        return res
+    monkeypatch.setattr(premaster, 'render_all', flaky)
+    _, rep = _run(song)
+    assert rep['mode'] == 'full'
+    assert not list((song['target'] / 'premaster').glob('run-*.json'))

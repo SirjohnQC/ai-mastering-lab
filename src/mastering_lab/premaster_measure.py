@@ -127,3 +127,58 @@ def band_threshold_db(path, hz, offset_db) -> float:
     env = _db(np.sqrt((y[:nb * blk].reshape(nb, blk) ** 2).mean(1)))
     loud = env[env >= np.median(env)]
     return float(np.percentile(loud, 75) + offset_db)
+
+
+# ---- ring probe for the judge (ruling R26) ------------------------------------------------
+PROBE_HALF_OCT = 1 / 24          # narrow band: +-1/24 octave around the ring (about a Q8 notch)
+PROBE_TOLERANCE = 0.03           # prominence: the max within 3 % (or 6 Hz) of the ring
+
+
+def _active_spectrum(path):
+    """(freqs, mean power spectrum of the mono fold on active frames), as measure_stem."""
+    x, sr = _load(path)
+    m = x.mean(1).astype('float64')
+    N = _frame_size(sr)
+    hop = N // 2
+    if len(m) < N:
+        m = np.pad(m, (0, N - len(m)))
+    frames = 1 + (len(m) - N) // hop
+    win = signal.get_window('hann', N)
+    freqs = np.fft.rfftfreq(N, 1 / sr)
+    acc = np.zeros(len(freqs))
+    levels = np.empty(frames)
+    for i in range(frames):                      # framewise: modest memory on long songs
+        seg = m[i * hop:i * hop + N]
+        levels[i] = _db(np.sqrt((seg ** 2).mean()))
+    active = levels > levels.max() - 40
+    count = 0
+    for i in np.nonzero(active)[0]:
+        seg = m[i * hop:i * hop + N]
+        acc += np.abs(np.fft.rfft(seg * win)) ** 2
+        count += 1
+    return freqs, acc / max(count, 1)
+
+
+def probe(path, freqs_hz) -> dict:
+    """{hz: {'level_rel_db', 'prom_db'}} for each requested frequency.
+
+    level_rel_db: power within +-1/24 octave of hz minus the stem's broadband power (dB), so
+    it does not depend on how loud the stem is, and other EQ moves (a low cut far below) barely
+    move it. prom_db: prominence over the smoothed spectrum at hz, as measure_stem's rings."""
+    f, p = _active_spectrum(path)
+    total = float(p.sum())
+    sp = _pdb(p)
+    win_len = min(301, (len(sp) - 1) // 2 * 2 - 1)
+    prom = sp - signal.savgol_filter(sp, win_len, 2) if win_len > 5 else np.zeros_like(sp)
+    out = {}
+    for hz in freqs_hz:
+        hz = float(hz)
+        k = (f >= hz * 2 ** -PROBE_HALF_OCT) & (f <= hz * 2 ** PROBE_HALF_OCT)
+        if not k.any():
+            k = np.abs(f - hz) == np.abs(f - hz).min()
+        w = np.abs(f - hz) <= max(6.0, PROBE_TOLERANCE * hz)
+        if not w.any():
+            w = k
+        out[hz] = {'level_rel_db': round(float(_pdb(p[k].sum()) - _pdb(total)), 2),
+                   'prom_db': round(float(prom[w].max()), 2)}
+    return out

@@ -10,6 +10,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -17,8 +19,8 @@ import numpy as np
 import soundfile as sf
 
 from .premaster_hermes import decide
-from .premaster_judge import judge_mix, judge_stem, mono_fold_loss, stem_thresholds
-from .premaster_measure import measure_song, measure_stem
+from .premaster_judge import JUDGE_VERSION, judge_mix, judge_stem, mono_fold_loss, stem_thresholds
+from .premaster_measure import measure_song, measure_stem, probe
 from .premaster_render import (PRO_C, PRO_DS, PRO_G, PRO_Q, PRODS_MIN_HZ, SATURN, fixes_for,
                                render_all)
 from .premaster_roles import group_of_role, role_of
@@ -45,8 +47,8 @@ def _signature(folder, root, hermes) -> str:
     for name in CALIBRATED_PLUGINS:
         e = status_for(root, name)
         cal[name] = None if e is None else {k: e.get(k) for k in ('identity', 'version', 'status')}
-    ident = {'rules': RULES_VERSION, 'calibration': cal, 'stems': _stem_sources(folder),
-             'hermes': bool(hermes)}
+    ident = {'rules': RULES_VERSION, 'judge': JUDGE_VERSION, 'calibration': cal,
+             'stems': _stem_sources(folder), 'hermes': bool(hermes)}
     raw = json.dumps(ident, sort_keys=True, ensure_ascii=False, default=str).encode('utf-8')
     return hashlib.sha256(raw).hexdigest()[:16]
 
@@ -215,6 +217,66 @@ def _is_deess(entry) -> bool:
         return False
 
 
+# ---- whole-run cache (ruling R28) ---------------------------------------------------------------
+def _run_key(signature, config, owner_saturation, settings) -> str:
+    """The signature plus what it leaves out but the run depends on: the track gains/pans/mutes,
+    the owner's saturation choices (they remove candidates) and the mix-judge settings."""
+    tracks = [{k: t.get(k) for k in ('file', 'category', 'gain_db', 'pan', 'mute')}
+              for t in config['tracks']]
+    ident = {'signature': signature, 'tracks': tracks,
+             'owner_saturation': sorted(str(k) for k in (owner_saturation or ())),
+             'settings': settings}
+    raw = json.dumps(ident, sort_keys=True, ensure_ascii=False, default=str).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _read_run(path: Path):
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        prepared, report = data['prepared'], data['report']
+        files = list(prepared.values()) + [report.get('before_wav'), report.get('after_wav')]
+        if not isinstance(prepared, dict) or not all(f and Path(f).is_file() for f in files):
+            return None
+        return prepared, report
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _cacheable(report) -> bool:
+    """Only a clean result: kept prints, no error, Hermes answered for every stem when it was on,
+    and no real plugin that fell back this time (it may work next time)."""
+    if report.get('error') or report.get('mode') not in ('full', 'safe_subset'):
+        return False
+    h = report.get('hermes') or {}
+    if h.get('enabled') and h.get('mode') != 'hermes':
+        return False
+    for s in (report.get('stems') or {}).values():
+        if any('fallback_reason' in e for e in (s.get('applied') or []) + (s.get('failed') or [])):
+            return False
+    return True
+
+
+def _write_run(path: Path, prepared, report) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            json.dump({'prepared': prepared, 'report': report}, fh, indent=1)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _probe_freqs(applied_fixes, after) -> list:
+    hz = [float(f['params']['hz']) for f in applied_fixes
+          if f.get('family') == 'notch' and (f.get('params') or {}).get('hz') is not None]
+    hz += [float(h) for h, _ in after.get('resonances') or []]
+    return list(dict.fromkeys(hz))
+
+
 # ---- the run ---------------------------------------------------------------------------------
 def run_premaster(config: dict, folder: Path, target_dir: Path, *, root: Path, hermes=True, ask=None,
                   runner=None, render_mix_fn=None, stop=None, progress=None,
@@ -243,7 +305,14 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     if runner is not None:
         render_kw['runner'] = runner
 
+    settings = _load_settings(root)
+    run_cache = out_dir / f'run-{_run_key(signature, config, owner_saturation, settings)}.json'
     _check_stop(stop)
+    hit = _read_run(run_cache)
+    if hit is not None:
+        _say(progress, f'{folder.name}: pre-master, reusing the last identical run')
+        return hit
+
     _say(progress, f'{folder.name}: pre-master, measuring {len(names)} stems')
     song = measure_song(sources)
     measures = song['stems']
@@ -281,6 +350,9 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         if any(f['family'] == 'width' for f in applied_fixes):
             before['mono_fold_loss_db'] = mono_fold_loss(sources[n])
             after['mono_fold_loss_db'] = mono_fold_loss(res['out'])
+        freqs = _probe_freqs(applied_fixes, after)
+        if freqs:                       # R25/R26: ring level and prominence, source vs print
+            before['probe'], after['probe'] = probe(sources[n], freqs), probe(res['out'], freqs)
         verdict = judge_stem(before, after, applied_fixes)
         judged[n] = verdict
         if verdict['drop']:
@@ -302,7 +374,6 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     from .stem_mixer import render_mix
     mix_fn = render_mix_fn or render_mix
     balanced = candidate_configs(config)['balanced']
-    settings = _load_settings(root)
     prints = {n: r['out'] for n, r in results.items() if _printed(r)}
 
     _check_stop(stop)
@@ -376,6 +447,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
                    if hermes_used and n not in fallback_stems else {})
         stems_report[n] = {'role': roles[n], 'applied': applied,
                            'dropped': (judged.get(n) or {}).get('drop', []),
+                           'judge_notes': (judged.get(n) or {}).get('notes', []),
                            'failed': res.get('failed') or [], 'hermes_reasons': reasons}
         if any(_is_deess(a) for a in applied):
             deesser.append(str(sources[n]))
@@ -392,7 +464,13 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         'signature': signature,
         'seconds': round(float(time.monotonic() - start), 2),
     }
-    return prepared, json.loads(json.dumps(report, default=_jsonable))
+    report = json.loads(json.dumps(report, default=_jsonable))
+    if _cacheable(report):
+        try:
+            _write_run(run_cache, prepared, report)
+        except Exception:
+            pass        # no cache: the next run simply does the work again
+    return prepared, report
 
 
 def _jsonable(v):
