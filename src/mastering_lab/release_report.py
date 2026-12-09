@@ -103,10 +103,132 @@ def _stem_names(keys) -> str:
     return ', '.join(names)
 
 
+def _hz(v, fr=False) -> str:
+    v = float(v)
+    text = f'{v / 1000:g} kHz' if v >= 1000 else f'{v:g} Hz'
+    return text.replace('.', ',') if fr else text
+
+
+def _db_txt(v, fr=False) -> str:
+    text = _signed(float(v)) + ' dB'
+    return text.replace('.', ',') if fr else text
+
+
+def _pct(v) -> str:
+    return f'{float(v) * 100:.0f} %'
+
+
+_SAT_STYLE_FR = {'tape': 'bande', 'tube': 'lampes', 'softclip': 'écrêtage doux'}
+_FAMILY_FR = {'level': 'niveau', 'cut': 'coupe', 'notch': 'creux', 'deharsh': 'adoucissement',
+              'tone': 'tonalité', 'dynamics': 'dynamique', 'saturation': 'saturation', 'width': 'largeur'}
+
+
+def _plain_move(action, params) -> tuple[str, str]:
+    """(fr, en) plain words for one applied pre-master move; the action name if unknown."""
+    p = params if isinstance(params, dict) else {}
+    try:
+        if action == 'level':
+            if p.get('mute'):
+                return 'coupé', 'muted'
+            return f'niveau {_db_txt(p["gain_db"], True)}', f'level {_db_txt(p["gain_db"])}'
+        if action in ('low_cut', 'high_cut'):
+            fr = ('coupe-bas ' if action == 'low_cut' else 'coupe-haut ') + _hz(p['hz'], True)
+            en = ('low cut ' if action == 'low_cut' else 'high cut ') + _hz(p['hz'])
+            return fr, en
+        if action == 'notch':
+            return (f'creux {_hz(p["hz"], True)} {_db_txt(p["gain_db"], True)}',
+                    f'notch {_hz(p["hz"])} {_db_txt(p["gain_db"])}')
+        if action == 'notch_dynamic':
+            return (f'creux dynamique {_hz(p["hz"], True)}, jusqu\'à {_db_txt(p["range_db"], True)}',
+                    f'dynamic notch {_hz(p["hz"])}, up to {_db_txt(p["range_db"])}')
+        if action == 'deharsh_dynamic':
+            return (f'adoucit {_hz(p["hz"], True)} quand c\'est dur, jusqu\'à {_db_txt(p["range_db"], True)}',
+                    f'softens {_hz(p["hz"])} when harsh, up to {_db_txt(p["range_db"])}')
+        if action == 'bell':
+            return (f'{_db_txt(p["gain_db"], True)} à {_hz(p["hz"], True)}',
+                    f'{_db_txt(p["gain_db"])} at {_hz(p["hz"])}')
+        if action == 'high_shelf':
+            return (f'aigus {_db_txt(p["gain_db"], True)} dès {_hz(p["hz"], True)}',
+                    f'highs {_db_txt(p["gain_db"])} from {_hz(p["hz"])}')
+        if action == 'expand':
+            depth = p.get('depth_db', -6)
+            return (f'silences baissés jusqu\'à {_db_txt(depth, True)}',
+                    f'gaps turned down up to {_db_txt(depth)}')
+        if action == 'compress':
+            ratio = f'{float(p["ratio"]):g}'
+            return f'compression {ratio.replace(".", ",")}:1', f'{ratio}:1 compression'
+        if action == 'saturation':
+            style = str(p.get('style', ''))
+            low = p.get('band') == 'low'
+            return (f'saturation {_SAT_STYLE_FR.get(style, style)} {_pct(p["mix"])}'
+                    + (' (bas seulement)' if low else ''),
+                    f'{style} saturation {_pct(p["mix"])}' + (' (low band only)' if low else ''))
+        if action == 'width':
+            return f'largeur +{_pct(p["blend"])}', f'width +{_pct(p["blend"])}'
+    except (KeyError, TypeError, ValueError):
+        pass
+    return str(action), str(action)
+
+
+def premaster_done(report) -> list[tuple[str, str]]:
+    """(fr, en) "What was done" lines for the AI pre-master report (album_premaster).
+
+    Hermes reasons are model text: returned verbatim, so callers must show them as plain
+    text (or HTML-escape them) and never as rich text.
+    """
+    rep = report if isinstance(report, dict) else {}
+    if not rep.get('enabled'):
+        return []
+    items: list[tuple[str, str]] = []
+    stems = rep.get('stems') if isinstance(rep.get('stems'), dict) else {}
+    for stem, entry in stems.items():
+        entry = entry if isinstance(entry, dict) else {}
+        reasons = entry.get('hermes_reasons') if isinstance(entry.get('hermes_reasons'), dict) else {}
+        for a in entry.get('applied') or []:
+            if not isinstance(a, dict):
+                continue
+            plugin = str(a.get('plugin') or '')
+            if a.get('real'):
+                who_fr = who_en = plugin
+            elif a.get('standin_for'):
+                who_fr, who_en = f'substitut de {a["standin_for"]}', f'stand-in for {a["standin_for"]}'
+            else:
+                who_fr = who_en = plugin or 'gain'
+            move_fr, move_en = _plain_move(a.get('action'), a.get('params'))
+            hermes = reasons.get(a.get('id'))
+            why_fr = str(hermes if hermes else a.get('reason_fr') or a.get('reason_en') or '')
+            why_en = str(hermes if hermes else a.get('reason_en') or a.get('reason_fr') or '')
+            fr = f'{stem} – {who_fr} : {move_fr}' + (f' — "{why_fr}"' if why_fr else '')
+            en = f'{stem} – {who_en}: {move_en}' + (f' — "{why_en}"' if why_en else '')
+            items.append((fr, en))
+    for stem, entry in stems.items():
+        dropped = entry.get('dropped') if isinstance(entry, dict) else None
+        for d in dropped or []:
+            if not isinstance(d, dict):
+                continue
+            fam = str(d.get('family') or '')
+            r_fr = d.get('reason_fr') or d.get('reason_en') or ''
+            r_en = d.get('reason_en') or d.get('reason_fr') or ''
+            items.append((f'Essayé, pas gardé : {stem} {_FAMILY_FR.get(fam, fam)} ({r_fr})',
+                          f'Tried, not kept: {stem} {fam} ({r_en})'))
+    hermes = rep.get('hermes') if isinstance(rep.get('hermes'), dict) else {}
+    if hermes.get('mode') == 'fallback':
+        why = str(hermes.get('reason') or '?')
+        items.append((f'Hermes non utilisé : {why}', f'Hermes not used: {why}'))
+    elif hermes.get('mode') == 'partial':
+        for stem, why in (hermes.get('fallback_stems') or {}).items():
+            items.append((f'Hermes non utilisé pour {stem} : {why}', f'Hermes not used for {stem}: {why}'))
+    if rep.get('mode') == 'none' and rep.get('error'):
+        err = str(rep['error'])
+        items.append((f'Pré-master IA non appliqué à cette chanson : {err}',
+                      f'Pre-master off for this song: {err}'))
+    return items
+
+
 def what_was_done(result: dict) -> list[tuple[str, str]]:
     """(fr, en) lines describing what the pipeline actually did, only for fields present."""
     r = result or {}
-    items: list[tuple[str, str]] = []
+    items: list[tuple[str, str]] = premaster_done(r.get('album_premaster'))
     cleanup = r.get('album_auto_de_sizzle')
     if isinstance(cleanup, dict) and cleanup:
         names = _stem_names(cleanup)

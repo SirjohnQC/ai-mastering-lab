@@ -19,8 +19,9 @@ from .learning_library import (_key, add_paths, analysis_settings_hash, analyze_
 from .learning_player import CarPlayer, prepare_car_pair
 from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
 from .learning_state import (PRODUCED, NextStep, blocked_reasons, check_for, load_state, mark_spectrum_seen,
-                             next_step, ratings_for, ready_summary, save_state, set_rating,
-                             set_vocal_skipped, song_status, spectrum_seen, store_check, vocal_skipped)
+                             next_step, premaster_record, ratings_for, ready_summary, save_state,
+                             set_premaster_verdict, set_rating, set_vocal_skipped, song_status,
+                             spectrum_seen, store_check, store_premaster_record, vocal_skipped)
 from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
 from .plugin_suggest import load_installed
 from .release_report import (build_report, could_sound_better, report_for, report_key, store_report,
@@ -233,6 +234,35 @@ class _TrackBlock(QFrame):
         vocal.addWidget(self.skip_vocal_button)
         vocal.addStretch()
         layout.addWidget(self.vocal_frame)
+        # AI pre-master Before/After: the balanced premix without/with it, loudness-matched.
+        self.premaster_frame = QFrame()
+        pm = QHBoxLayout(self.premaster_frame)
+        pm.setContentsMargins(4, 0, 4, 0)
+        self.before_button, self.after_button = QPushButton(), QPushButton()
+        self.before_button.clicked.connect(lambda: page._premaster_click(track['path'], 'before'))
+        self.after_button.clicked.connect(lambda: page._premaster_click(track['path'], 'after'))
+        self.premaster_caption = QLabel()
+        self.premaster_caption.setStyleSheet(f'color:{MUTED};font-size:11px')
+        pm.addWidget(self.before_button)
+        pm.addWidget(self.after_button)
+        pm.addWidget(self.premaster_caption)
+        pm.addStretch()
+        layout.addWidget(self.premaster_frame)
+        self.prefer_frame = QFrame()
+        pref = QHBoxLayout(self.prefer_frame)
+        pref.setContentsMargins(4, 0, 4, 0)
+        self.prefer_label = QLabel()
+        self.prefer_label.setStyleSheet(f'color:{MUTED};font-size:11px')
+        pref.addWidget(self.prefer_label)
+        self.prefer_buttons = {}
+        for verdict in ('before', 'after', 'same'):
+            b = QPushButton()
+            b.setCheckable(True)
+            b.clicked.connect(lambda _=False, v=verdict: page._premaster_verdict(track['path'], v))
+            pref.addWidget(b)
+            self.prefer_buttons[verdict] = b
+        pref.addStretch()
+        layout.addWidget(self.prefer_frame)
         self.release_label = QLabel()
         self.release_label.setWordWrap(True)
         self.release_label.setContentsMargins(4, 0, 4, 0)
@@ -255,6 +285,7 @@ class _TrackBlock(QFrame):
         self.done_toggle.setObjectName('learningLink')
         self.done_toggle.setCursor(Qt.PointingHandCursor)
         self.done_label = QLabel()
+        self.done_label.setTextFormat(Qt.PlainText)  # carries Hermes's reasons: never rich text
         self.done_label.setWordWrap(True)
         self.done_label.setContentsMargins(14, 0, 4, 0)
         self.done_label.setVisible(False)
@@ -303,6 +334,7 @@ class _TrackBlock(QFrame):
                        self.notes_label, self.release_label, self.done_toggle):
             widget.setVisible(ready)
         self._ready, self._lang = ready, lang
+        self._update_premaster(lang, ready, view.get('premaster_verdict'))
         self._update_release(lang, ready, report, better, view)
         self._sync_done()
         car_reasons = ((verdict or {}).get('rows', {}).get('car', {}).get('reasons') or [])
@@ -351,6 +383,31 @@ class _TrackBlock(QFrame):
             body = ' '.join(_pick(lang, REASON_TEXT[c]) if c in REASON_TEXT else c for c in codes)
             notes.append(f'{_t(lang, label_key)} — {_t(lang, "note")}{sep}{body or _t(lang, "note_none")}')
         self.notes_label.setText('\n'.join(notes))
+
+    def premaster_pair(self) -> dict | None:
+        """{'before', 'after'} wav paths when both exist on disk, else None."""
+        report = (self.track.get('result') or {}).get('album_premaster')
+        if not isinstance(report, dict):
+            return None
+        pair = {'before': report.get('before_wav'), 'after': report.get('after_wav')}
+        if all(p and Path(p).is_file() for p in pair.values()):
+            return {k: Path(p) for k, p in pair.items()}
+        return None
+
+    def _update_premaster(self, lang, ready, verdict):
+        shown = ready and self.premaster_pair() is not None
+        for widget in (self.premaster_frame, self.before_button, self.after_button, self.premaster_caption):
+            widget.setVisible(shown)
+        self.before_button.setText(_t(lang, 'premaster_before'))
+        self.after_button.setText(_t(lang, 'premaster_after'))
+        for b in (self.before_button, self.after_button):
+            b.setToolTip(_t(lang, 'premaster_ab_tip'))
+        self.premaster_caption.setText(_t(lang, 'premaster_same_loudness'))
+        self.prefer_frame.setVisible(shown and verdict is not False)
+        self.prefer_label.setText(_t(lang, 'premaster_prefer'))
+        for key, b in self.prefer_buttons.items():
+            b.setText(_t(lang, f'prefer_{key}'))
+            b.setChecked(verdict == key)
 
     def _update_release(self, lang, ready, report, better, view):
         sep = ' : ' if lang == 'fr' else ': '
@@ -575,6 +632,7 @@ class LearningPage(QWidget):
             self.settings = copy.deepcopy(DEFAULT_SETTINGS)
             self._errors.append(('settings_broken', str(exc)))
         self._compute_hashes()
+        self._store_premaster_records()
         self._update()
         self._start_analysis()
         self._report_tried.clear()  # only the automatic rerun after a worker is loop-guarded
@@ -596,6 +654,18 @@ class LearningPage(QWidget):
             except OSError:
                 continue
             self.hashes[track['path']] = cached[1]
+
+    def _store_premaster_records(self):
+        """One pre-master learning record per (song, master hash); an existing one is kept."""
+        changed = False
+        for track in self.project.get('tracks', []):
+            report = (track.get('result') or {}).get('album_premaster')
+            h = self.hashes.get(track.get('path'))
+            if h and isinstance(report, dict) and premaster_record(self.state, track['path'], h) is None:
+                store_premaster_record(self.state, track['path'], h, report)
+                changed = True
+        if changed:
+            self._save_state()
 
     def _fingerprint(self) -> str:
         return check_fingerprint(self.library, self.settings)
@@ -750,10 +820,12 @@ class LearningPage(QWidget):
             h = self.hashes.get(path, '')
             ratings, verdict, report = ratings_for(self.state, path, h), self._current_check(path), self._report(path)
             better = self._better(path, h, verdict, report, ratings, pass_stars)
+            record = premaster_record(self.state, path, h) if h else None
             self.blocks[path].track = track  # the reloaded project's copy
             self.blocks[path].update_view(
                 self.lang, h, verdict, ratings, pass_stars,
                 {'report': report, 'better': better, 'blocked': path in blocked,
+                 'premaster_verdict': False if record is None else record.get('owner_verdict'),
                  'seen': bool(h) and spectrum_seen(self.state, h), 'skipped': vocal_skipped(self.state, path)})
         self._render_car_controls()
 
@@ -815,6 +887,12 @@ class LearningPage(QWidget):
                 button.setToolTip(_t(lang, 'car_preparing' if self._car_preparing else
                                      'car_no_master' if not has_master else
                                      'car_no_reference' if source == 'reference' and current is None else tip))
+            for button, source, text in ((block.before_button, 'before', 'premaster_before'),
+                                         (block.after_button, 'after', 'premaster_after')):
+                playing_this = now == source and self._car_loaded and self._car_loaded[0] == block.track['path']
+                label = _t(lang, text)
+                button.setText(('⏸' + label[1:]) if playing_this else label)
+                button.setEnabled(not busy)
 
     def _on_ref_changed(self, _index):
         self._ref_choice = self.ref_combo.currentData()
@@ -853,6 +931,33 @@ class LearningPage(QWidget):
         self._car_worker, self._car_preparing, self._car_pending = worker, True, key
         self._update(library=False, emit=False)
         self._launch(worker)
+
+    def _premaster_click(self, track_path, source):
+        """▶ Before / ▶ After: the loudness-matched premixes, flipped in place in the same player."""
+        if self._closed or self._car_preparing:
+            return
+        block = self.blocks.get(track_path)
+        pair = block.premaster_pair() if block is not None else None
+        if pair is None:
+            return
+        self._car_error = ''
+        try:
+            key = (track_path, 'premaster', file_signature(pair['before']), file_signature(pair['after']))
+        except OSError as exc:
+            self._car_error = str(exc)
+            self._update(library=False, emit=False)
+            return
+        if self._car_loaded == key and self._car_player is not None:
+            self._car_play(source)
+            return
+        self._car_pending = key
+        self._on_car_ready(track_path, source, pair, '')
+
+    def _premaster_verdict(self, track_path, verdict):
+        h = self.hashes.get(track_path)
+        if h and set_premaster_verdict(self.state, track_path, h, verdict):
+            self._save_state()
+        self._update(library=False)
 
     def _on_car_ready(self, track_path, source, pair, error):
         key = self._car_pending

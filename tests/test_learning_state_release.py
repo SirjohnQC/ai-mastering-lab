@@ -213,3 +213,25 @@ def test_review_spectrum_text_names_only_the_picture_button():
     step, _ = _passing(rep)
     assert step.code == 'review_spectrum' and '▶' not in step.en and '▶' not in step.fr
     assert 'Show the picture' in step.en
+
+
+def test_premaster_record_round_trips_with_verdict(tmp_path):
+    import pytest
+    from mastering_lab.learning_state import (load_state, premaster_record, save_state,
+                                              set_premaster_verdict, store_premaster_record)
+    report = {'enabled': True, 'mode': 'full', 'before_wav': 'b.wav', 'after_wav': 'a.wav',
+              'hermes': {'mode': 'hermes'}, 'stems': {'Bass': {'hermes_reasons': {'x': '<i>why</i>'}}}}
+    s = load_state(tmp_path)
+    store_premaster_record(s, 'A', 'hA', report)
+    assert report['before_wav'] == 'b.wav'  # the result itself is not touched
+    rec = premaster_record(s, 'A', 'hA')
+    assert rec['owner_verdict'] is None and 'before_wav' not in rec and 'after_wav' not in rec
+    assert premaster_record(s, 'A', 'other') is None
+    set_premaster_verdict(s, 'A', 'hA', 'after')
+    with pytest.raises(ValueError):
+        set_premaster_verdict(s, 'A', 'hA', 'louder')
+    save_state(tmp_path, s)
+    back = premaster_record(load_state(tmp_path), 'A', 'hA')
+    assert back['owner_verdict'] == 'after'
+    assert back['stems']['Bass']['hermes_reasons']['x'] == '<i>why</i>'
+    assert back['mode'] == 'full'

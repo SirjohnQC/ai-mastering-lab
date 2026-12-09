@@ -50,6 +50,8 @@ def load_state(root) -> dict:
         if not isinstance(data.get(key), dict):
             data[key] = {}
     data['release'] = _durable_reports(data['release'])
+    if not isinstance(data.get('premaster', {}), dict):
+        data['premaster'] = {}
     return data
 
 
@@ -117,6 +119,38 @@ def mark_spectrum_seen(state: dict, master_hash: str) -> None:
 
 def spectrum_seen(state: dict, master_hash: str) -> bool:
     return bool((state.get('spectrum_seen') or {}).get(master_hash))
+
+
+# ---- AI pre-master learning record (spec section 10): nothing learns from it yet ----------
+PREMASTER_VERDICTS = ('after', 'before', 'same')
+_PREMASTER_WAVS = ('before_wav', 'after_wav')
+
+
+def store_premaster_record(state: dict, track_path: str, master_hash: str, report: dict) -> None:
+    """Keep the pre-master report of this master (without the wav paths) and an empty verdict."""
+    record = json.loads(json.dumps({k: v for k, v in (report or {}).items() if k not in _PREMASTER_WAVS},
+                                   default=str))
+    record['owner_verdict'] = None
+    state.setdefault('premaster', {})[track_path] = {'master_hash': master_hash, 'record': record}
+
+
+def premaster_record(state: dict, track_path: str, master_hash: str) -> dict | None:
+    entry = (state.get('premaster') or {}).get(track_path)
+    if not isinstance(entry, dict) or not master_hash or entry.get('master_hash') != master_hash:
+        return None
+    record = entry.get('record')
+    return record if isinstance(record, dict) else None
+
+
+def set_premaster_verdict(state: dict, track_path: str, master_hash: str, verdict: str) -> bool:
+    """The owner's Before/After preference. False when there is no record for this master."""
+    if verdict not in PREMASTER_VERDICTS:
+        raise ValueError(f'unknown pre-master verdict: {verdict!r}')
+    record = premaster_record(state, track_path, master_hash)
+    if record is None:
+        return False
+    record['owner_verdict'] = verdict
+    return True
 
 
 def _step(code, fr, en, action, track=None) -> NextStep:

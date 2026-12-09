@@ -41,8 +41,14 @@ class AlbumBatchWorker(QThread):
     stage = Signal(int, int, str)          # number finished, total, message
     done = Signal(bool)                   # cancelled
 
-    def __init__(self, entries, target, parent=None, *, reference_path=None, external_reference_wav=None, eq_root=None, eq_plugin=None, auto_cleanup=True):
+    def __init__(self, entries, target, parent=None, *, reference_path=None, external_reference_wav=None, eq_root=None, eq_plugin=None, auto_cleanup=True,
+                 premaster=False, root=None):
         super().__init__(parent)
+        self.premaster = bool(premaster)
+        # The app root (holds settings/): the pre-master reads calibration from it and its
+        # signature must be computed against the same root (ruling R5).
+        self.root = Path(root) if root is not None else (
+            Path(eq_root) if eq_root is not None else Path(__file__).resolve().parents[2])
         self.eq_root = eq_root
         self.eq_plugin = eq_plugin
         self.auto_cleanup = auto_cleanup
@@ -54,6 +60,17 @@ class AlbumBatchWorker(QThread):
 
     def cancel(self):
         self.stop_event.set()
+
+    def _premaster_signature(self, row):
+        """Signature of the pre-master this row would get now; None (no reuse) on any error."""
+        if not self.premaster or row.get('kind') != 'stems':
+            return None
+        try:
+            from . import premaster
+            # No album-level Hermes on/off setting exists: the pipeline runs Hermes (hermes=True).
+            return premaster.signature_for(row['path'], self.root, hermes=True)
+        except Exception:
+            return None
 
     def run(self):
         from .auto_master import master_song, MasteringCancelled
@@ -73,7 +90,8 @@ class AlbumBatchWorker(QThread):
                 break
             if can_reuse_master(row, external_reference_wav=self.external_reference_wav,
                                 corrective_eq=self.eq_plugin is not None,
-                                auto_cleanup=self.auto_cleanup):
+                                auto_cleanup=self.auto_cleanup, premaster=self.premaster,
+                                premaster_signature=self._premaster_signature(row)):
                 self.item.emit(idx, 'qc_pass', row.get('result'), '')
             elif (row['kind'] == 'stems' and not Path(row['path']).is_dir()) or (row['kind'] == 'stereo' and not Path(row['path']).is_file()):
                 self.item.emit(idx, 'error', None, 'Source audio introuvable')
@@ -86,7 +104,8 @@ class AlbumBatchWorker(QThread):
                             external_reference_wav=self.external_reference_wav,
                             stem_saturation=row.get('stem_saturation'),
                             de_sizzle=row.get('stem_de_sizzle'), master_fn=master,
-                            auto_cleanup=self.auto_cleanup)
+                            auto_cleanup=self.auto_cleanup, premaster=self.premaster,
+                            root=self.root)
                     else:
                         result = master_album_stereo(row['path'], self.target, master=master,
                             stop=self.stop_event, auto_cleanup=self.auto_cleanup,
@@ -1315,6 +1334,19 @@ class AlbumStudioPage(QWidget):
         self.release_check_btn.setVisible(False)
         self.export_review_btn.setVisible(False)
         self._review_after_export = None
+        self.premaster = QCheckBox(self._album_text(
+            'Pré-master IA par stem (EQ et corrections sur vos plugins)',
+            'AI pre-master per stem (EQ and fixes on your plugins)'))
+        self.premaster.setChecked(self.project.get('album_premaster_enabled', True) is True)
+        self.premaster.toggled.connect(self._set_premaster)
+        layout.addWidget(self.premaster)
+        self.premaster_next = QLabel(self._album_text(
+            'Prochaine étape : produire à nouveau les chansons pour appliquer ce changement.',
+            'Next: produce the songs again to apply this change.'))
+        self.premaster_next.setWordWrap(True)
+        self.premaster_next.setStyleSheet('color:#aaa3ff;background:transparent')
+        self.premaster_next.setVisible(False)
+        layout.addWidget(self.premaster_next)
         advanced_toggle = QPushButton(self._album_text('Réglages de production', 'Production settings'))
         advanced_toggle.setCheckable(True)
         layout.addWidget(advanced_toggle)
@@ -1334,6 +1366,8 @@ class AlbumStudioPage(QWidget):
             'Prochain rendu · EQ correctif Hermes avec Pro-Q 4',
             'Next run · Hermes corrective EQ with Pro-Q 4'))
         self.album_eq.setChecked(self.project.get('album_corrective_eq_enabled') is True)
+        self.album_eq.setToolTip(self._album_text('Le pré-master IA égalise déjà chaque stem.',
+                                                  'The AI pre-master already EQs each stem.'))
         self.album_eq.toggled.connect(self._set_album_eq)
         options.addWidget(self.album_eq)
         self.production_flow = QLabel()
@@ -1458,8 +1492,17 @@ class AlbumStudioPage(QWidget):
         self._update_production_flow()
         self._save()
 
+    def _set_premaster(self, enabled):
+        self.project['album_premaster_enabled'] = bool(enabled)
+        self._update_production_flow()
+        self.premaster_next.setVisible(True)  # the masters need a new render: say so
+        self._save()
+
     def _update_production_flow(self):
-        if self.auto_cleanup.isChecked():
+        if self.premaster.isChecked():
+            text = self._album_text('Analyse des stems → Pré-master IA → Mix → Mastering → QC',
+                                    'Analyze stems → AI pre-master → Mix → Master → QC')
+        elif self.auto_cleanup.isChecked():
             text = self._album_text('Analyse et corrections → Mix → Mastering → QC',
                                     'Analyze and clean up → Mix → Master → QC')
         else:
@@ -2096,6 +2139,7 @@ class AlbumStudioPage(QWidget):
         self.export_review_btn.setEnabled(not self._busy())
         self.auto_cleanup.setEnabled(not self._busy())
         self.album_eq.setEnabled(not self._busy())
+        self.premaster.setEnabled(not self._busy())
         self.run_btn.setEnabled(bool(tracks) and not self._busy())
         self.back_btn.setEnabled(not self._busy())
         self.import_master_btn.setEnabled(not self._busy() and any(
@@ -2144,7 +2188,9 @@ class AlbumStudioPage(QWidget):
             rows, self.export_dir, self,
             reference_path=library_path(self.root),
             external_reference_wav=None,
-            eq_root=self.root, eq_plugin=eq_plugin, auto_cleanup=self.auto_cleanup.isChecked())
+            eq_root=self.root, eq_plugin=eq_plugin, auto_cleanup=self.auto_cleanup.isChecked(),
+            premaster=self.premaster.isChecked(), root=self.root)
+        self.premaster_next.setVisible(False)  # its step (produce again) is under way
         self._worker.item.connect(self._item_result)
         self._worker.stage.connect(self._progress)
         self._worker.done.connect(self._done)
