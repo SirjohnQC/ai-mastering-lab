@@ -34,6 +34,10 @@ Install FFmpeg and make `ffmpeg`/`ffprobe` available on PATH for mastering and a
 
 This is a source checkout workflow. The desktop and package versions are both `0.29.1`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
 
+## AI pre-master per stem (v0.32.0)
+
+In ALBUM, the **AI pre-master** switch (on by default) cleans each stem before the mix: low cuts, ring notches, de-harsh, bass bleed low-pass, light saturation, compression, expansion and vocal width, with Hermes choosing within fixed limits. Your real FabFilter plugins render each move once their startup check passes; otherwise a stand-in does. A judge keeps only the fixes that measure better, and **Before/After** plays the balanced premix without and with the pre-master at the same loudness. Your stem files are never changed. With the switch off, songs are produced as in v0.31.0. See [the release notes](docs/RELEASE_PREMASTER_v0320.md).
+
 ## Analyze, fix and learn from your ratings
 
 In Compare, rate the three Original premixes from 1 to 5, save your favorite, then use **Use my ratings to create the next pass**. Recent scores now reach the actual generation proposal, as well as future recommendations. Each approved pass creates new WAVs and can be rated again.
