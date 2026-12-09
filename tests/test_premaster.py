@@ -517,3 +517,28 @@ def test_run_cache_invalidated_by_hermes_flag(song, monkeypatch):
     calls = _counting(monkeypatch)
     _, rep = _run(song, hermes=False)
     assert calls and rep['hermes']['enabled'] is False
+
+
+def test_notch_probe_uses_each_notchs_q(song, monkeypatch):
+    calls = []
+    real = premaster.probe
+
+    def spy(path, freqs, q=None):
+        calls.append((list(freqs), dict(q or {})))
+        return real(path, freqs, q=q)
+    monkeypatch.setattr(premaster, 'probe', spy)
+    seen = []
+    real_judge = premaster.judge_stem
+    monkeypatch.setattr(premaster, 'judge_stem', lambda b, a, f: seen.append((b, a, f)) or real_judge(b, a, f))
+    _, report = _run(song)
+    assert report['mode'] == 'full', report.get('error')
+    with_q = [q for _, q in calls if q]
+    assert with_q
+    for before, after, fixes in seen:
+        for f in fixes:
+            if f['family'] == 'notch':
+                hz = float(f['params']['hz'])
+                assert any(abs(hz - k) < 1e-6 and v == float(f['params']['q'])
+                           for q in with_q for k, v in q.items())
+                assert any(abs(hz - k) < 1e-6 for k in before['notch_probe'])
+                assert any(abs(hz - k) < 1e-6 for k in after['notch_probe'])

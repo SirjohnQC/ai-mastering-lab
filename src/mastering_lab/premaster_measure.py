@@ -134,11 +134,15 @@ PROBE_HALF_OCT = 1 / 24          # narrow band: +-1/24 octave around the ring (a
 PROBE_TOLERANCE = 0.03           # prominence: the max within 3 % (or 6 Hz) of the ring
 
 
-def _active_spectrum(path):
-    """(freqs, mean power spectrum of the mono fold on active frames), as measure_stem."""
+PROBE_FRAME_FACTOR = 4           # R32: 4 x the measure_stem frame (32768 at 48 kHz, 1.5 Hz bins)
+
+
+def _active_spectrum(path, factor=1):
+    """(freqs, mean power spectrum of the mono fold on active frames), as measure_stem;
+    `factor` lengthens the frame for finer frequency resolution."""
     x, sr = _load(path)
     m = x.mean(1).astype('float64')
-    N = _frame_size(sr)
+    N = _frame_size(sr) * int(factor)
     hop = N // 2
     if len(m) < N:
         m = np.pad(m, (0, N - len(m)))
@@ -159,13 +163,18 @@ def _active_spectrum(path):
     return freqs, acc / max(count, 1)
 
 
-def probe(path, freqs_hz) -> dict:
+def probe(path, freqs_hz, q=None) -> dict:
     """{hz: {'level_rel_db', 'prom_db'}} for each requested frequency.
 
-    level_rel_db: power within +-1/24 octave of hz minus the stem's broadband power (dB), so
+    level_rel_db: power in a narrow band around hz minus the stem's broadband power (dB), so
     it does not depend on how loud the stem is, and other EQ moves (a low cut far below) barely
-    move it. prom_db: prominence over the smoothed spectrum at hz, as measure_stem's rings."""
+    move it. The band is +-1/24 octave, or, for a frequency given a Q in `q` ({hz: Q}, a
+    notch), the notch's own -3 dB bandwidth hz +- hz/(2Q) (R32), on a long frame (1.5 Hz bins
+    at 48 kHz) so a Q8 band at 300 Hz spans many bins. prom_db: prominence over the smoothed
+    spectrum at hz, as measure_stem's rings (on the measure_stem frame)."""
+    q = {float(k): float(v) for k, v in (q or {}).items() if v}
     f, p = _active_spectrum(path)
+    fine = _active_spectrum(path, PROBE_FRAME_FACTOR) if q else None
     total = float(p.sum())
     sp = _pdb(p)
     win_len = min(301, (len(sp) - 1) // 2 * 2 - 1)
@@ -179,6 +188,14 @@ def probe(path, freqs_hz) -> dict:
         w = np.abs(f - hz) <= max(6.0, PROBE_TOLERANCE * hz)
         if not w.any():
             w = k
-        out[hz] = {'level_rel_db': round(float(_pdb(p[k].sum()) - _pdb(total)), 2),
+        level = float(_pdb(p[k].sum()) - _pdb(total))
+        if hz in q:
+            ff, fp = fine
+            half = hz / (2 * q[hz])
+            kk = (ff >= hz - half) & (ff <= hz + half)
+            if not kk.any():
+                kk = np.abs(ff - hz) == np.abs(ff - hz).min()
+            level = float(_pdb(fp[kk].sum()) - _pdb(fp.sum()))
+        out[hz] = {'level_rel_db': round(level, 2),
                    'prom_db': round(float(prom[w].max()), 2)}
     return out

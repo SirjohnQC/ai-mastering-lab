@@ -13,7 +13,7 @@ from scipy import signal
 from .premaster_measure import CENTRES
 
 # ---- thresholds (recorded in the report) ----------------------------------------
-JUDGE_VERSION = 'judge-v2'       # R25-R28: ring attribution, ring level, low cut below 0.7 x
+JUDGE_VERSION = 'judge-v3'       # R25-R28, R32: notch measured in its own bandwidth
 NOTCH_MIN_FALL_DB = 3.0          # the ring's narrow-band level (vs broadband) must fall min(this, ...
 NOTCH_DEPTH_SHARE = 0.8          # ... this share of a static notch's depth) (ruling R16)
 DYNAMIC_NOTCH_RANGE_SHARE = 0.5  # ... or this share of a dynamic notch's range: part-time (R26)
@@ -60,6 +60,12 @@ def _probe_at(m, hz):
     return hits[0] if hits else None
 
 
+def _notch_probe_at(m, hz):
+    """R32: the probe taken in the notch's own bandwidth when there is one, else the plain probe."""
+    hits = [v for f, v in ((m or {}).get('notch_probe') or {}).items() if _same_ring(hz, f)]
+    return hits[0] if hits else _probe_at(m, hz)
+
+
 def _energy(bands, keep):
     vals = [10 ** (float(v) / 10) for c, v in (bands or {}).items() if keep(float(c))]
     return float(np.sum(vals)) if vals else None
@@ -92,7 +98,7 @@ def _check_notch(before, after, fix):
     """R26: the narrow-band level at the ring, relative to the stem's broadband level, must
     fall. Not prominence against a smoothed baseline: other EQ moves (a low cut) shift that."""
     hz = float(fix['params']['hz'])
-    was, now = _probe_at(before, hz), _probe_at(after, hz)
+    was, now = _notch_probe_at(before, hz), _notch_probe_at(after, hz)
     if was is None or now is None:          # not measured: the judge looks for harm, not proof
         return None
     fell = float(was['level_rel_db']) - float(now['level_rel_db'])
@@ -326,7 +332,8 @@ def stem_thresholds() -> dict:
     return {'notch_min_fall_db': NOTCH_MIN_FALL_DB, 'notch_depth_share': NOTCH_DEPTH_SHARE,
             'notch_need_db': (f'static: min({NOTCH_MIN_FALL_DB:g}, {NOTCH_DEPTH_SHARE:g} x notch depth); '
                               f'dynamic: min({NOTCH_MIN_FALL_DB:g}, {DYNAMIC_NOTCH_RANGE_SHARE:g} x range)'),
-            'notch_measure': 'narrow-band level at the ring (+-1/24 oct) minus broadband level',
+            'notch_measure': ('level in each notch -3 dB bandwidth (hz +- hz/2Q, 1.5 Hz bins) '
+                              'minus broadband level'),
             'dynamic_notch_range_share': DYNAMIC_NOTCH_RANGE_SHARE,
             'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB, 'low_cut_below_share': LOW_CUT_BELOW,
             'high_cut_min_fall_db': HIGH_CUT_MIN_FALL_DB, 'high_cut_from': HIGH_CUT_FROM,

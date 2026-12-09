@@ -379,3 +379,11 @@ def test_new_ring_not_blamed_on_a_low_cut():
 def test_new_ring_not_blamed_on_a_shelf():
     res = _ring_case([_fix('high_shelf', 'tone', hz=2000, gain_db=-1.0)], before_prom=6.0)
     assert res['keep'] == ['tone'] and res['notes']
+
+
+# ---- R32: the notch's job uses the probe taken in its own bandwidth ----------------------
+def test_notch_judged_on_notch_probe_when_present():
+    before = _measure(probe=_probe(311, -20.0), notch_probe=_probe(311, -30.0))
+    after = _measure(probe=_probe(311, -20.5), notch_probe=_probe(311, -32.1))
+    res = judge_stem(before, after, [_fix('notch', 'notch', hz=311, gain_db=-2.5, q=8)])
+    assert res['keep'] == ['notch']

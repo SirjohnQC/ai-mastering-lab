@@ -4,6 +4,7 @@ import unittest
 import warnings
 from pathlib import Path
 import numpy as np
+import pytest
 import soundfile as sf
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from mastering_lab.premaster_measure import measure_stem, measure_song, band_threshold_db
@@ -148,3 +149,65 @@ def test_probe_ignores_energy_removed_far_below(tmp_path):
     with_rumble = probe(_probe_wavs(tmp_path, low_rumble=0.02), [744])[744]['level_rel_db']
     without = probe(_probe_wavs(tmp_path), [744])[744]['level_rel_db']
     assert abs(with_rumble - without) < 1.5
+
+
+# ---- R32: a notch's job is measured in its own -3 dB bandwidth (hz/Q) ------------------
+def _peaking(x, sr, hz, gain_db, q):
+    from scipy import signal as sg
+    A = 10 ** (gain_db / 40)
+    w0 = 2 * np.pi * hz / sr
+    alpha = np.sin(w0) / (2 * q)
+    b = [1 + alpha * A, -2 * np.cos(w0), 1 - alpha * A]
+    a = [1 + alpha / A, -2 * np.cos(w0), 1 - alpha / A]
+    return sg.lfilter(b, a, x, axis=0)
+
+
+def _notch_wavs(tmp_path, hz, gain_db=-2.5, q=8):
+    sr = 48000
+    rng = np.random.default_rng(11)
+    x = pinkish(sr * 6, rng)
+    st = np.column_stack([x, x])
+    src, out = tmp_path / 'src.wav', tmp_path / 'out.wav'
+    sf.write(src, st, sr, subtype='FLOAT')
+    sf.write(out, _peaking(st, sr, hz, gain_db, q), sr, subtype='FLOAT')
+    return src, out
+
+
+def _theory_band_fall(hz, gain_db, q, sr=48000):
+    from scipy import signal as sg
+    A = 10 ** (gain_db / 40)
+    w0 = 2 * np.pi * hz / sr
+    alpha = np.sin(w0) / (2 * q)
+    b = [1 + alpha * A, -2 * np.cos(w0), 1 - alpha * A]
+    a = [1 + alpha / A, -2 * np.cos(w0), 1 - alpha / A]
+    f = np.linspace(hz - hz / (2 * q), hz + hz / (2 * q), 2001)
+    _, h = sg.freqz(b, a, worN=f, fs=sr)
+    return -10 * np.log10((np.abs(h) ** 2).mean())
+
+
+@pytest.mark.parametrize('hz', [311, 744])
+def test_probe_in_notch_bandwidth_matches_the_filter(tmp_path, hz):
+    # R32: measured in the notch's own bandwidth on long frames, the fall is what the filter
+    # actually does there (power average over hz +- hz/2Q), within 0.15 dB.
+    from mastering_lab.premaster_measure import probe
+    src, out = _notch_wavs(tmp_path, hz)
+    fell = probe(src, [hz], q={hz: 8})[float(hz)]['level_rel_db'] - probe(out, [hz], q={hz: 8})[float(hz)]['level_rel_db']
+    assert abs(fell - _theory_band_fall(hz, -2.5, 8)) < 0.15, (fell, _theory_band_fall(hz, -2.5, 8))
+
+
+@pytest.mark.xfail(strict=True, reason='R32 test as written: a -2.5 dB Q8 peaking cut averages '
+                   'only 1.94 dB over hz +- hz/2Q (its edges sit at -1.2 dB), so 2 dB is out of '
+                   'reach of an exact measure. Needs a ruling; see task-13-report fix round 3.')
+@pytest.mark.parametrize('hz', [311, 744])
+def test_probe_in_notch_bandwidth_sees_a_2_5db_q8_notch(tmp_path, hz):
+    from mastering_lab.premaster_measure import probe
+    sr = 48000
+    rng = np.random.default_rng(11)
+    x = pinkish(sr * 6, rng)
+    st = np.column_stack([x, x])
+    src, out = tmp_path / 'src.wav', tmp_path / 'out.wav'
+    sf.write(src, st, sr, subtype='FLOAT')
+    sf.write(out, _peaking(st, sr, hz, -2.5, 8), sr, subtype='FLOAT')
+    was = probe(src, [hz], q={hz: 8})[float(hz)]['level_rel_db']
+    now = probe(out, [hz], q={hz: 8})[float(hz)]['level_rel_db']
+    assert was - now >= 2.0, was - now
