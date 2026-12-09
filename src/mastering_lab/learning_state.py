@@ -127,18 +127,24 @@ _PREMASTER_WAVS = ('before_wav', 'after_wav')
 
 
 def store_premaster_record(state: dict, track_path: str, master_hash: str, report: dict) -> None:
-    """Keep the pre-master report of this master (without the wav paths) and an empty verdict."""
+    """Keep the pre-master report of this master (without the wav paths) and an empty verdict.
+
+    Records are kept per (song, master hash): a re-produced song keeps the earlier masters'
+    records and verdicts, for the later learning loop."""
     record = json.loads(json.dumps({k: v for k, v in (report or {}).items() if k not in _PREMASTER_WAVS},
                                    default=str))
     record['owner_verdict'] = None
-    state.setdefault('premaster', {})[track_path] = {'master_hash': master_hash, 'record': record}
+    songs = state.setdefault('premaster', {})
+    if not isinstance(songs.get(track_path), dict):
+        songs[track_path] = {}
+    songs[track_path][master_hash] = record
 
 
 def premaster_record(state: dict, track_path: str, master_hash: str) -> dict | None:
-    entry = (state.get('premaster') or {}).get(track_path)
-    if not isinstance(entry, dict) or not master_hash or entry.get('master_hash') != master_hash:
+    if not master_hash:
         return None
-    record = entry.get('record')
+    song = (state.get('premaster') or {}).get(track_path)
+    record = song.get(master_hash) if isinstance(song, dict) else None
     return record if isinstance(record, dict) else None
 
 

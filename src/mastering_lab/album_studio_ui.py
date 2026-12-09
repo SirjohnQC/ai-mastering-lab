@@ -1338,6 +1338,7 @@ class AlbumStudioPage(QWidget):
             'Pré-master IA par stem (EQ et corrections sur vos plugins)',
             'AI pre-master per stem (EQ and fixes on your plugins)'))
         self.premaster.setChecked(self.project.get('album_premaster_enabled', True) is True)
+        self._premaster_loaded = self.premaster.isChecked()  # the hint shows only while it differs
         self.premaster.toggled.connect(self._set_premaster)
         layout.addWidget(self.premaster)
         self.premaster_next = QLabel(self._album_text(
@@ -1487,6 +1488,48 @@ class AlbumStudioPage(QWidget):
             return self._album_text('À refaire', 'Needs a new render'), '#f2bb8d'
         return self._album_text('En attente', 'Waiting'), '#b3b9c8'
 
+    PREMASTER_HERMES = {
+        'hermes': ('Hermes a décidé', 'Hermes decided'),
+        'partial': ('Hermes a décidé pour certains stems', 'Hermes decided some stems'),
+        'fallback': ('Hermes non utilisé', 'Hermes not used'),
+    }
+    # LEARNING verdicts more urgent than listening to the pre-master Before/After.
+    PREMASTER_URGENT = ('not_yet', 'reproduce', 'release_blocked', 'print_failed', 'no_stems')
+
+    def _premaster_card_text(self, track, release=None):
+        """(summary, next step) for a song whose result has an AI pre-master report; '' when none."""
+        result = track.get('result') or {}
+        report = result.get('album_premaster')
+        if not isinstance(report, dict) or not report.get('enabled'):
+            return '', ''
+        if report.get('mode') == 'none':
+            return self._album_text('Pré-master désactivé pour cette chanson',
+                                    'Pre-master off for this song'), ''
+        stems = report.get('stems') if isinstance(report.get('stems'), dict) else {}
+        applied = [[a for a in (e or {}).get('applied') or [] if isinstance(a, dict)]
+                   for e in stems.values() if isinstance(e, dict)]
+        n = sum(len(a) for a in applied)
+        m = sum(1 for a in applied if a)
+        k = sum(1 for a in applied for x in a if x.get('real') is False)
+        mode = (report.get('hermes') or {}).get('mode') if isinstance(report.get('hermes'), dict) else None
+        fr_h, en_h = self.PREMASTER_HERMES.get(mode, self.PREMASTER_HERMES['fallback'])
+        summary = self._album_text(f'Pré-master : {n} corrections sur {m} stems · {fr_h} · {k} substituts',
+                                   f'Pre-master: {n} fixes on {m} stems · {en_h} · {k} stand-ins')
+        # One next step per song: a QC or LEARNING problem wins over Before/After.
+        wavs = [report.get('before_wav'), report.get('after_wav')]
+        verified = track.get('status') == 'qc_pass'
+        if track.get('status') == 'needs_review':
+            from .release_rules import qc_sort
+            verified = qc_sort(result, release if release is not None else self._release_settings())[0] == 'accepted'
+        verified = verified and Path(result.get('file') or '.').is_file()
+        urgent = getattr(self, '_learning_tracks', {}).get(track.get('path')) in self.PREMASTER_URGENT
+        nxt = ''
+        if all(w and Path(w).is_file() for w in wavs) and verified and not urgent and not track.get('error'):
+            nxt = self._album_text(
+                'Prochaine étape : écoutez Avant/Après dans LEARNING, puis Vérifier et exporter.',
+                'Next: listen to Before/After in LEARNING, then Check & export.')
+        return summary, nxt
+
     def _set_auto_cleanup(self, enabled):
         self.project['album_auto_cleanup_enabled'] = enabled
         self._update_production_flow()
@@ -1495,7 +1538,8 @@ class AlbumStudioPage(QWidget):
     def _set_premaster(self, enabled):
         self.project['album_premaster_enabled'] = bool(enabled)
         self._update_production_flow()
-        self.premaster_next.setVisible(True)  # the masters need a new render: say so
+        # The masters need a new render only while the switch differs from what they were made with.
+        self.premaster_next.setVisible(bool(enabled) != self._premaster_loaded)
         self._save()
 
     def _update_production_flow(self):
@@ -2073,6 +2117,15 @@ class AlbumStudioPage(QWidget):
             detail.setWordWrap(True)
             detail.setAttribute(Qt.WA_TransparentForMouseEvents, True)
             info.addWidget(detail)
+            premaster_text = '\n'.join(t for t in self._premaster_card_text(track, release) if t)
+            if premaster_text:
+                premaster_line = QLabel(premaster_text)
+                premaster_line.setObjectName('premasterSummary')
+                premaster_line.setTextFormat(Qt.PlainText)
+                premaster_line.setStyleSheet('color:#c9c4ff;font-size:11px;background:transparent')
+                premaster_line.setWordWrap(True)
+                premaster_line.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                info.addWidget(premaster_line)
             line.addLayout(info, 1)
 
             ab_track_button = QPushButton('A/B')
@@ -2190,6 +2243,7 @@ class AlbumStudioPage(QWidget):
             external_reference_wav=None,
             eq_root=self.root, eq_plugin=eq_plugin, auto_cleanup=self.auto_cleanup.isChecked(),
             premaster=self.premaster.isChecked(), root=self.root)
+        self._premaster_loaded = self.premaster.isChecked()  # this run applies the switch
         self.premaster_next.setVisible(False)  # its step (produce again) is under way
         self._worker.item.connect(self._item_result)
         self._worker.stage.connect(self._progress)

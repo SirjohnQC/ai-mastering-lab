@@ -235,3 +235,21 @@ def test_premaster_record_round_trips_with_verdict(tmp_path):
     assert back['owner_verdict'] == 'after'
     assert back['stems']['Bass']['hermes_reasons']['x'] == '<i>why</i>'
     assert back['mode'] == 'full'
+
+
+def test_premaster_records_kept_per_master_hash(tmp_path):
+    from mastering_lab.learning_state import (load_state, premaster_record, save_state,
+                                              set_premaster_verdict, store_premaster_record)
+    s = load_state(tmp_path)
+    store_premaster_record(s, 'A', 'h1', {'enabled': True, 'mode': 'full'})
+    set_premaster_verdict(s, 'A', 'h1', 'before')
+    store_premaster_record(s, 'A', 'h2', {'enabled': True, 'mode': 'safe_subset'})  # re-produced
+    set_premaster_verdict(s, 'A', 'h2', 'same')
+    assert set_premaster_verdict(s, 'A', 'h3', 'after') is False
+    save_state(tmp_path, s)
+    back = load_state(tmp_path)
+    assert premaster_record(back, 'A', 'h1')['owner_verdict'] == 'before'
+    assert premaster_record(back, 'A', 'h1')['mode'] == 'full'
+    assert premaster_record(back, 'A', 'h2')['owner_verdict'] == 'same'
+    assert premaster_record(back, 'A', 'h2')['mode'] == 'safe_subset'
+    assert premaster_record(back, 'A', 'h3') is None

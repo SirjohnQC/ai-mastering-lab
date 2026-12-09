@@ -244,8 +244,60 @@ def test_record_stored_once_per_master(tmp_path, qapp):
     track, h, reports = setup(tmp_path, result_extra={'album_premaster': sample_report()})
     page = page_for(tmp_path, reports)
     state = load_state(tmp_path)
-    state['premaster'][track['path']]['record']['owner_verdict'] = 'same'
+    state['premaster'][track['path']][h]['owner_verdict'] = 'same'
     save_state(tmp_path, state)
     page.refresh()  # an existing record for this master is never overwritten
     assert premaster_record(load_state(tmp_path), track['path'], h)['owner_verdict'] == 'same'
     page.close()
+
+
+# ---- fix round 1: R19 song-card summary + next step, R21 hint toggles back --------------------
+def test_hint_hides_when_switch_returns_to_loaded_value(album):
+    assert album.premaster.isChecked()
+    album.premaster.setChecked(False)
+    assert album.premaster_next.isVisibleTo(album)
+    album.premaster.setChecked(True)
+    assert not album.premaster_next.isVisibleTo(album)
+
+
+def _produced(tmp_path, report, status='qc_pass'):
+    master = tmp_path / 'm.wav'
+    master.write_bytes(b'x')
+    return {'path': str(tmp_path / 'song'), 'title': 'S', 'kind': 'stems', 'status': status, 'error': None,
+            'result': {'status': status, 'file': str(master), 'album_premaster': report}}
+
+
+def test_song_card_premaster_summary_and_next_step(album, tmp_path):
+    from PySide6.QtWidgets import QLabel
+    report = sample_report(_wav(tmp_path / 'b.wav'), _wav(tmp_path / 'a.wav'))
+    track = _produced(tmp_path, report)
+    summary, nxt = album._premaster_card_text(track)
+    assert summary == 'Pre-master: 2 fixes on 1 stems · Hermes not used · 1 stand-ins'
+    assert nxt == 'Next: listen to Before/After in LEARNING, then Check & export.'
+    album.project['tracks'] = [track]
+    album._refresh()
+    texts = [w.text() for w in album.findChildren(QLabel) if w.objectName() == 'premasterSummary']
+    assert texts == ['\n'.join((summary, nxt))]
+    # A more urgent LEARNING step for this song wins: no competing next step.
+    album._learning_tracks = {track['path']: 'release_blocked'}
+    assert album._premaster_card_text(track) == (summary, '')
+    album._learning_tracks = {}
+    # A failed QC wins too.
+    bad = _produced(tmp_path, report, status='error')
+    assert album._premaster_card_text(bad)[1] == ''
+    # No wavs: summary only.
+    assert album._premaster_card_text(_produced(tmp_path, sample_report()))[1] == ''
+
+
+def test_song_card_premaster_modes(album, tmp_path, monkeypatch):
+    from mastering_lab import album_studio_ui
+    hermes = sample_report(hermes={'mode': 'hermes', 'fallback_stems': {}})
+    assert 'Hermes decided ·' in album._premaster_card_text(_produced(tmp_path, hermes))[0]
+    partial = sample_report(hermes={'mode': 'partial', 'fallback_stems': {'Bass': 'x'}})
+    assert 'Hermes decided some stems' in album._premaster_card_text(_produced(tmp_path, partial))[0]
+    off = {'enabled': True, 'mode': 'none', 'error': 'boom'}
+    assert album._premaster_card_text(_produced(tmp_path, off)) == ('Pre-master off for this song', '')
+    assert album._premaster_card_text(_produced(tmp_path, {'enabled': False})) == ('', '')
+    monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'fr')
+    fr = album._premaster_card_text(_produced(tmp_path, hermes))[0]
+    assert fr == 'Pré-master : 2 corrections sur 1 stems · Hermes a décidé · 1 substituts'
