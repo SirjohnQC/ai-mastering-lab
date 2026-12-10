@@ -22,7 +22,7 @@ from .premaster_hermes import decide
 from .premaster_judge import JUDGE_VERSION, judge_mix, judge_stem, mono_fold_loss, stem_thresholds
 from .premaster_measure import measure_song, measure_stem, probe
 from .premaster_render import (PRO_C, PRO_DS, PRO_G, PRO_Q, PRODS_MIN_HZ, SATURN, fixes_for,
-                               render_all)
+                               render_all, uncacheable)
 from .premaster_roles import group_of_role, role_of
 from .premaster_rules import RULES_VERSION, candidates_for, open_questions
 
@@ -252,14 +252,15 @@ def _read_run(path: Path):
 
 def _cacheable(report) -> bool:
     """Only a clean result: kept prints, no error, Hermes answered for every stem when it was on,
-    and no real plugin that fell back this time (it may work next time)."""
+    no real plugin that fell back this time, and no stem left untouched by an exception or a
+    transient error (each may work next time: Task 8 principle, final review I3)."""
     if report.get('error') or report.get('mode') not in ('full', 'safe_subset'):
         return False
     h = report.get('hermes') or {}
     if h.get('enabled') and h.get('mode') != 'hermes':
         return False
     for s in (report.get('stems') or {}).values():
-        if any('fallback_reason' in e for e in (s.get('applied') or []) + (s.get('failed') or [])):
+        if s.get('transient') or uncacheable((s.get('applied') or []) + (s.get('failed') or [])):
             return False
     return True
 
@@ -386,7 +387,8 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
             res = again.get(n) or {}
             results[n] = res if _printed(res) else {'out': str(sources[n]), 'applied': [],
                                                    'failed': res.get('failed') or [], 'untouched': True,
-                                                   'reason': res.get('reason') or 'nothing left to apply'}
+                                                   'reason': res.get('reason') or 'nothing left to apply',
+                                                   **({'transient': True} if res.get('transient') else {})}
 
     # ---- whole mix: balanced premix before/after, then safe subset, then none ----
     from .auto_mix_candidates import candidate_configs
@@ -470,6 +472,8 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
                            'dropped': (judged.get(n) or {}).get('drop', []),
                            'judge_notes': (judged.get(n) or {}).get('notes', []),
                            'failed': res.get('failed') or [], 'hermes_reasons': reasons}
+        if res.get('transient'):
+            stems_report[n]['transient'] = True
         if any(_is_deess(a) for a in applied):
             deesser.append(str(sources[n]))
     prepared = {str(i): prints[n] for i, n in enumerate(names) if n in prints}

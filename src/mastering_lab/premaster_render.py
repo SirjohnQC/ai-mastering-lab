@@ -57,6 +57,9 @@ THRESHOLD_MIN_DB = -60.0
 NO_ACTIVE_DB = -200.0          # reference_level_db returns -240 when nothing is above -40 dBFS
 _RECIPE_VERSION = {r.plugin_name: r.version for r in cr.ALL_RECIPES}
 _SAT_STYLES = ('tape', 'tube', 'softclip')
+# Failures that may not happen next time (low memory, a file locked by a scanner or the DAW):
+# a result carrying one is never cached (Task 8 principle, final review I3).
+TRANSIENT_ERRORS = (MemoryError, OSError)
 
 
 # ---- decisions -> final fixes ---------------------------------------------------
@@ -332,10 +335,14 @@ def _run_slot(ctx, kind, fixes, y):
             return out, [{**entry(f), 'real': True, 'readback': rb} for f, rb in zip(fixes, readbacks)], []
         except Exception as exc:
             why = f'{type(exc).__name__}: {exc}'
+    transient = False
+
     def failure(f, bad):
         e = {'id': f['id'], 'reason': f'{why}; then stand-in: {bad}' if why else bad}
         if why:
             e['fallback_reason'] = why          # a real render was tried: not cached (render_all)
+        if transient:
+            e['transient'] = True               # may work next time: not cached
         return e
 
     skipped = {}
@@ -347,6 +354,7 @@ def _run_slot(ctx, kind, fixes, y):
         bad = None if np.all(np.isfinite(out)) else 'stand-in produced non-finite samples'
     except Exception as exc:
         out, bad = None, f'{type(exc).__name__}: {exc}'
+        transient = isinstance(exc, TRANSIENT_ERRORS)
     if bad:
         return y, [], [failure(f, bad) for f in fixes]
     _same_shape(out, y, f'stand-in for {label}')          # fail closed: raises for the stem
@@ -450,9 +458,17 @@ def _write_sidecar(out: Path, result: dict) -> None:
         raise
 
 
-def _untouched(source, reason, fixes=()):
-    return {'out': str(source), 'applied': [], 'failed': [{'id': f.get('id'), 'reason': reason} for f in fixes],
-            'untouched': True, 'reason': reason, 'cached': False}
+def _untouched(source, reason, fixes=(), *, transient=False):
+    extra = {'transient': True} if transient else {}
+    return {'out': str(source), 'applied': [],
+            'failed': [{'id': f.get('id'), 'reason': reason, **extra} for f in fixes],
+            'untouched': True, 'reason': reason, 'cached': False, **extra}
+
+
+def uncacheable(entries) -> bool:
+    """True when an applied/failed entry says the result may differ next time: a real plugin
+    fell back, or a transient error (memory, locked file) or an exception left a stem untouched."""
+    return any(isinstance(e, dict) and ('fallback_reason' in e or e.get('transient')) for e in entries)
 
 
 def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration=None, **kw) -> dict:
@@ -471,7 +487,7 @@ def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration
         try:
             jobs[name] = (src, out_dir / f'stem-{index}-{_cache_key(src, fixes, cal)}.wav', fixes)
         except Exception as exc:
-            results[name] = _untouched(src, f'{type(exc).__name__}: {exc}', fixes)
+            results[name] = _untouched(src, f'{type(exc).__name__}: {exc}', fixes, transient=True)
 
     def one(name):
         src, out, fixes = jobs[name]
@@ -481,10 +497,11 @@ def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration
         try:
             res = render_stem(src, out, fixes, root=root, calibration=cal, **kw)
         except Exception as exc:
-            return _untouched(src, f'{type(exc).__name__}: {exc}', fixes)
-        # A real plugin that failed this time (timeout, crash, licence dialog) may work next
-        # time: no sidecar, so the next run renders again. Stand-ins by design stay cached.
-        if not any('fallback_reason' in e for e in res['applied'] + res['failed']):
+            # Any stem-level exception: the stem stays untouched this time only (I3).
+            return _untouched(src, f'{type(exc).__name__}: {exc}', fixes, transient=True)
+        # A real plugin that failed this time (timeout, crash, licence dialog) or a transient
+        # stand-in error may work next time: no sidecar, so the next run renders again.
+        if not uncacheable(res['applied'] + res['failed']):
             try:
                 _write_sidecar(out, res)
             except Exception:

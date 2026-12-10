@@ -583,3 +583,39 @@ def test_notch_probe_is_fine_at_each_notch_centre(song, monkeypatch):
                 assert any(abs(hz - k) < 1e-6 for k in before['notch_probe'])
                 assert any(abs(hz - k) < 1e-6 for k in after['notch_probe'])
     assert notches
+
+
+@pytest.mark.parametrize('exc', [MemoryError('low memory'), OSError('file locked by the DAW')])
+def test_stem_left_untouched_by_an_exception_is_not_run_cached(song, monkeypatch, exc):
+    # Final review I3: a transient stem-level failure must not be replayed from the run cache.
+    from mastering_lab import premaster_render
+    real = premaster_render.render_stem
+
+    def flaky(source, out, fixes, **kw):
+        if Path(source).stem == 'Bass':
+            raise exc
+        return real(source, out, fixes, **kw)
+    monkeypatch.setattr(premaster_render, 'render_stem', flaky)
+    _, rep = _run(song)
+    assert rep['mode'] in ('full', 'safe_subset')
+    assert not rep['stems']['Bass']['applied'] and rep['stems']['Bass']['failed']
+    assert not list((song['target'] / 'premaster').glob('run-*.json'))
+    monkeypatch.setattr(premaster_render, 'render_stem', real)
+    _, again = _run(song)
+    assert again['stems']['Bass']['applied']
+
+
+def test_standin_memory_error_is_not_cached(song, monkeypatch):
+    # A stand-in that runs out of memory is transient too: neither the print sidecar nor the run.
+    from mastering_lab import premaster_render
+
+    def oom(y, sr, fixes):
+        raise MemoryError('low memory')
+    monkeypatch.setitem(premaster_render._SLOTS, 'saturation',
+                        premaster_render._SLOTS['saturation'][:3] + (oom,) + premaster_render._SLOTS['saturation'][4:])
+    _, rep = _run(song)
+    assert any('MemoryError' in f['reason'] for s in rep['stems'].values() for f in s['failed'])
+    pm = song['target'] / 'premaster'
+    assert not list(pm.glob('run-*.json'))
+    assert not [j for j in pm.glob('stem-*.json')
+                if 'MemoryError' in j.read_text(encoding='utf-8')]
