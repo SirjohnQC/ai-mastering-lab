@@ -726,3 +726,44 @@ def test_standin_memory_error_is_not_cached(song, monkeypatch):
     assert not list(pm.glob('run-*.json'))
     assert not [j for j in pm.glob('stem-*.json')
                 if 'MemoryError' in j.read_text(encoding='utf-8')]
+
+
+# ---- final review M8: old Before/After pairs and stale prints are pruned per song ---------------
+def test_old_pairs_runs_and_stale_prints_are_pruned(song):
+    sources = {p.name: p.read_bytes() for p in song['folder'].iterdir()}
+    out = Path(song['target']) / 'premaster'
+    reports = []
+    for gain in (0.0, -1.0, -2.0, -3.0):
+        song['config']['tracks'][1]['gain_db'] = gain
+        reports.append(_run(song)[1])
+        if gain == 0.0:     # stale leftovers of an older run (other fixes, other plugins)
+            for name in ('stem-0-0123456789abcdef.wav', 'stem-0-0123456789abcdef.json',
+                         'before-0123456789abcdef.wav', 'after-0123456789abcdef.wav',
+                         'run-0123456789abcdef.json', 'notes.txt'):
+                (out / name).write_bytes(b'old')
+    runs = sorted(p.name for p in out.glob('run-*.json'))
+    assert len(runs) == 3                                   # the current run and the two before it
+    assert not Path(reports[0]['before_wav']).exists() and not Path(reports[0]['after_wav']).exists()
+    for rep in reports[1:]:
+        assert Path(rep['before_wav']).is_file() and Path(rep['after_wav']).is_file()
+    for name in ('stem-0-0123456789abcdef.wav', 'stem-0-0123456789abcdef.json',
+                 'before-0123456789abcdef.wav', 'after-0123456789abcdef.wav', 'run-0123456789abcdef.json'):
+        assert not (out / name).exists(), name
+    assert (out / 'notes.txt').exists()                     # only its own kinds of file
+    # Every kept run still points at audio that exists, and the sources are never touched.
+    for run in out.glob('run-*.json'):
+        data = json.loads(run.read_text(encoding='utf-8'))
+        assert all(Path(f).is_file() for f in data['prepared'].values())
+    assert {p.name: p.read_bytes() for p in song['folder'].iterdir()} == sources
+
+
+def test_a_cache_hit_keeps_its_own_files_when_pruning(song, monkeypatch):
+    _, rep_a = _run(song)
+    for gain in (-1.0, -2.0, -3.0):
+        song['config']['tracks'][1]['gain_db'] = gain
+        _run(song)
+    song['config']['tracks'][1]['gain_db'] = -1.0          # still among the last three: a hit
+    calls = _counting(monkeypatch)
+    prepared, rep = _run(song)
+    assert not calls
+    assert Path(rep['before_wav']).is_file() and all(Path(f).is_file() for f in prepared.values())

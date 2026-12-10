@@ -308,6 +308,44 @@ def _write_run(path: Path, prepared, report) -> None:
         raise
 
 
+KEEP_RUNS = 3      # this run and the two before it (an A/B/A switch is still a cache hit)
+_PRUNABLE = ('before-*.wav', 'after-*.wav', 'stem-*.wav', 'stem-*.json', 'run-*.json')
+
+
+def _prune(out_dir: Path, keep, sources, current_run=None) -> None:
+    """M8: delete this song's old Before/After pairs, stale prints and run records. Keeps the
+    current run, the KEEP_RUNS most recent run records and everything they point at, and every
+    file in `keep`; only its own kinds of file in its own folder; never a source."""
+    try:
+        if current_run is not None and Path(current_run).is_file():
+            os.utime(current_run)            # a reused run counts as the most recent
+        runs = sorted(out_dir.glob('run-*.json'), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        keep = {Path(k).resolve() for k in keep if k}
+        for run in runs[:KEEP_RUNS]:
+            keep.add(run.resolve())
+            try:
+                data = json.loads(run.read_text(encoding='utf-8'))
+                rep = data.get('report') or {}
+                for f in list((data.get('prepared') or {}).values()) + [rep.get('before_wav'), rep.get('after_wav')]:
+                    if f:
+                        keep.add(Path(f).resolve())
+            except (OSError, ValueError, AttributeError):
+                pass
+        keep |= {p.with_suffix('.json') for p in keep if p.suffix == '.wav'}    # print sidecars
+        never = {Path(s).resolve() for s in sources}
+        for pattern in _PRUNABLE:
+            for f in out_dir.glob(pattern):
+                r = f.resolve()
+                if r in keep or r in never or r.parent != out_dir.resolve():
+                    continue
+                try:
+                    f.unlink()
+                except OSError:
+                    pass                      # in use (a player has it open): next run
+    except OSError:
+        pass
+
+
 def _notch_freqs(applied_fixes) -> list:
     return list(dict.fromkeys(float(f['params']['hz']) for f in applied_fixes
                               if f.get('family') == 'notch'
@@ -363,6 +401,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     hit = _read_run(run_cache)
     if hit is not None:
         _say(progress, f'{folder.name}: pre-master, reusing the last identical run')
+        _prune(out_dir, [], sources.values(), current_run=run_cache)
         return hit
 
     _say(progress, f'{folder.name}: pre-master, measuring {len(names)} stems')
@@ -388,6 +427,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     plan = fixes_for(candidates, decisions)
     index = _fixes_index(plan)
     results = render_all(sources, plan, out_dir, **render_kw)
+    made = {r.get('out') for r in results.values()}
     _check_stop(stop)       # a cancelled render leaves stems untouched: never judge or keep that
 
     # ---- per-stem judge: drop families (notches one by one, R34), re-render once ----
@@ -421,6 +461,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         # Full stem dict keeps each print's stem-<index> name; stems not re-planned come back
         # 'no fixes' at no cost and are ignored here.
         again = render_all(sources, {n: plan[n] for n in dropped if n in plan}, out_dir, **render_kw)
+        made |= {r.get('out') for r in again.values()}
         _check_stop(stop)
         for n in dropped:
             res = again.get(n) or {}
@@ -480,6 +521,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
             _say(progress, f'{folder.name}: pre-master, retrying with EQ cuts only')
             safe_plan = _safe(plan)
             safe = render_all(sources, safe_plan, out_dir, **render_kw)
+            made |= {r.get('out') for r in safe.values()}
             _check_stop(stop)
             safe_prints = {n: r['out'] for n, r in safe.items() if _printed(r)}
             if safe_prints:
@@ -548,6 +590,9 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
             _write_run(run_cache, prepared, report)
         except Exception:
             pass        # no cache: the next run simply does the work again
+    if mode in ('full', 'safe_subset'):
+        _prune(out_dir, made | {str(before_wav), str(after_wav)}, sources.values(),
+               current_run=run_cache)
     return prepared, report
 
 
