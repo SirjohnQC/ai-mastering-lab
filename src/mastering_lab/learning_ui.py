@@ -329,6 +329,7 @@ class _TrackBlock(QFrame):
         arts.addWidget(self.artifacts_extra)
         layout.addWidget(self.artifacts_frame)
         self.artifact_lines: list[dict] = []
+        self.artifact_phase: dict[int, int] = {}  # line index -> 1 when its next click plays the master
         self.picture_path = ''
         self.done_toggle = QPushButton()
         self.done_toggle.setCheckable(True)
@@ -466,7 +467,10 @@ class _TrackBlock(QFrame):
         visible = shown and stems_song
         self.artifacts_frame.setVisible(visible)
         view = hidden_artifacts(result, master_findings) if visible else None
-        self.artifact_lines = list((view or {}).get('lines') or [])
+        lines = list((view or {}).get('lines') or [])
+        if lines != self.artifact_lines:
+            self.artifact_phase = {}
+        self.artifact_lines = lines
         head = [_t(lang, 'artifacts_title')]
         if view is not None and view['state'] == 'clean':
             head.append(_t(lang, 'artifacts_clean', n=max(0, view['checked'] - 1)))
@@ -479,7 +483,7 @@ class _TrackBlock(QFrame):
             row.setVisible(line is not None)
             button.setVisible(line is not None)
             text.setText(f'⚠ {line[lang]}' if line else '')
-            button.setText(_t(lang, 'listen'))
+            button.setText(_t(lang, 'listen_master' if self.artifact_phase.get(i) else 'listen'))
         extra = []
         if view is not None and view['more']:
             extra.append(_t(lang, 'artifacts_more', n=view['more']))
@@ -1051,6 +1055,14 @@ class LearningPage(QWidget):
         path = (line or {}).get('path')
         if not path:
             return
+        # A stem line: the stem print alone, then a second click plays the master at the same
+        # time; a third starts over. A master line plays the master only.
+        master = (block.track.get('result') or {}).get('file')
+        stem_line = line.get('stem') is not None
+        if stem_line and block.artifact_phase.get(line_index) and master:
+            path, block.artifact_phase[line_index] = master, 0
+        else:
+            block.artifact_phase[line_index] = 1 if stem_line and master else 0
         at_s = line.get('at_s')
         at_s = 1.5 if at_s is None else float(at_s)   # "all along": the first 4 s
         report = (block.track.get('result') or {}).get('album_premaster')

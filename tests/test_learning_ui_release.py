@@ -324,6 +324,34 @@ def test_hidden_artifacts_row_lines_and_listen(tmp_path, qapp, monkeypatch):
     assert calls == [(str(tmp_path / 'stems_src' / 'Lead.wav'), 12.0, -18.5)]
     assert player.pair == {'plain': tmp_path / 'excerpt.wav'} and player.current == 'plain'
     assert player.playing
-    shown[0].click()                         # the same excerpt again pauses, without preparing again
-    assert not player.playing and len(calls) == 1
+    assert shown[0].text() == '▶ Master'      # the next click plays the master at the same time
+    assert shown[2].text() == '▶ Listen'      # a master line plays the master only
+    master = track['result']['file']
+    shown[0].click()
+    assert calls[-1] == (master, 12.0, -18.5) and player.playing
+    assert shown[0].text() == '▶ Listen'
+    shown[0].click()                          # a third click starts over with the stem
+    assert calls[-1][0] == str(tmp_path / 'stems_src' / 'Lead.wav') and len(calls) == 3
+    shown[2].click()
+    assert calls[-1] == (master, 70.0, -18.5)
+    assert shown[2].text() == '▶ Listen'
+    page.set_language('fr')
+    assert shown[0].text() == '▶ Master' and shown[1].text() == '▶ Écouter'
+    page.close()
+
+
+def test_hidden_artifacts_row_plays_the_stored_print(tmp_path, qapp, monkeypatch):
+    from mastering_lab import learning_ui
+    extra = _swept(tmp_path, {'Lead': [_click(12.0)]})
+    extra['album_premaster']['stems']['Lead']['out'] = str(tmp_path / 'stem-0-print.wav')
+    (tmp_path / 'stem-0-print.wav').write_bytes(b'')
+    track, h, reports = setup(tmp_path, result_extra=extra)
+    calls = []
+    monkeypatch.setattr(learning_ui, 'prepare_excerpt',
+                        lambda path, at_s, cache_dir, **kw: calls.append(path) or tmp_path / 'e.wav')
+    page = page_for(tmp_path, reports)
+    from tests.test_learning_ui import FakePlayer
+    page._player_factory = FakePlayer
+    page.blocks[track['path']].artifact_buttons[0].click()
+    assert calls == [str(tmp_path / 'stem-0-print.wav')]
     page.close()

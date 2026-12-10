@@ -515,9 +515,11 @@ def hidden_artifacts(result: dict, master_findings: list[dict] | None) -> dict:
             left = sorted((f for f in a.get('left') or [] if isinstance(f, dict)), key=_strength, reverse=True)
             if not left:
                 continue
-            if sources is None:
-                sources = _stem_sources(r)
-            path = sources.get(name) or _folder_source(r, name)
+            path = entry.get('out') if isinstance(entry.get('out'), str) and entry.get('out') else None
+            if path is None:            # a report from before the print path was stored
+                if sources is None:
+                    sources = _stem_sources(r)
+                path = sources.get(name) or _folder_source(r, name)
             candidates += [_finding_line(name, name, f, path, name) for f in left[:ARTIFACTS_PER_STEM]]
             more += max(0, len(left) - ARTIFACTS_PER_STEM)
     if master_findings is not None:

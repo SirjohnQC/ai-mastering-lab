@@ -425,10 +425,10 @@ class _SweepError(Exception):
 REGENERATE = {'fr': 'Régénère ce passage dans Suno.', 'en': 'Regenerate that bit in Suno.'}
 STILL_THERE = {'fr': 'La correction n\'a pas suffi : régénère ce passage dans Suno.',
                'en': 'The fix was not enough: regenerate that bit in Suno.'}
-REVERTED = {'fr': 'Ce stem reste tel quel : le pré-master y ajoutait un défaut.',
-            'en': 'This stem is left untouched: the pre-master added a flaw to it.'}
-NOT_KEPT = {'fr': 'Le pré-master n\'a pas été gardé pour cette chanson.',
-            'en': 'The pre-master was not kept for this song.'}
+REVERTED = {'fr': 'Ce stem reste tel quel (le pré-master y ajoutait un défaut) : régénère ce passage dans Suno.',
+            'en': 'This stem is left untouched (the pre-master added a flaw to it): regenerate that bit in Suno.'}
+NOT_KEPT = {'fr': 'Le pré-master n\'a pas été gardé pour cette chanson : régénère ce passage dans Suno.',
+            'en': 'The pre-master was not kept for this song: regenerate that bit in Suno.'}
 
 
 def _is_muted(res) -> bool:
@@ -828,7 +828,8 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
                            'dropped': (judged.get(n) or {}).get('drop', []),
                            'judge_notes': (judged.get(n) or {}).get('notes', []),
                            'failed': res.get('failed') or [], 'hermes_reasons': reasons,
-                           'artifacts': sweep['artifacts'][n]}
+                           'artifacts': sweep['artifacts'][n],
+                           'out': str(res.get('out') or sources[n])}   # the print, or the source
         if n in sweep['reasons']:
             stems_report[n]['reason'] = sweep['reasons'][n]
         if res.get('transient'):

@@ -57,6 +57,7 @@ TEXT = {
     'artifacts_more': ('et {n} de plus', 'and {n} more'),
     'artifacts_not_checked': ('Pas vérifié : {reason}.', 'Not checked: {reason}.'),
     'listen': ('▶ Écouter', '▶ Listen'),
+    'listen_master': ('▶ Master', '▶ Master'),
     'done_toggle_closed': ('Ce qui a été fait ▸', 'What was done ▸'),
     'done_toggle_open': ('Ce qui a été fait ▾', 'What was done ▾'),
     'done_none': ('Rien à signaler.', 'Nothing to report.'),

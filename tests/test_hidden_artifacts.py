@@ -143,3 +143,12 @@ def test_prepare_excerpt_level_matched(tmp_path):
     z, _ = sf.read(str(loud), always_2d=True)
     assert len(z) == int(round(3.0 * rate))   # clipped at the file start
     assert 20 * math.log10(np.abs(z).max()) <= -1.0 + 1e-3
+
+
+def test_hidden_artifacts_uses_the_stored_print_path(tmp_path):
+    result = result_for(tmp_path, {'Lead': art(left=[finding()]), 'Bass': art(left=[finding(at=3.0)])})
+    result['album_premaster']['stems']['Lead']['out'] = str(tmp_path / 'premaster' / 'stem-0-abc.wav')
+    out = hidden_artifacts(result, [])
+    paths = {l['stem']: l['path'] for l in out['lines']}
+    assert paths['Lead'] == str(tmp_path / 'premaster' / 'stem-0-abc.wav')
+    assert paths['Bass'] == str(tmp_path / 'stems' / 'Bass.wav')     # an older report: the source

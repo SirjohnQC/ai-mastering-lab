@@ -126,6 +126,9 @@ def test_sweep_fixes_injected_ring_in_vocal(tmp_path):
                for f in art['fixed'])
     assert any('sweep_notch_dynamic' in a['id'] for a in lead['applied'])
     assert set(art) == {'fixed', 'left', 'added', 'reverted', 'skipped', 'error'}
+    lead_index = next(str(i) for i, t in enumerate(song['config']['tracks'])
+                      if Path(t['file']).stem == 'Lead Vocals')
+    assert lead['out'] == prepared[lead_index]         # the print the song was mixed from
 
 
 def test_sweep_reverts_stem_with_added_artifact(tmp_path, monkeypatch):
@@ -150,6 +153,11 @@ def test_sweep_reverts_stem_with_added_artifact(tmp_path, monkeypatch):
     lead_index = next(str(i) for i, t in enumerate(song['config']['tracks'])
                       if Path(t['file']).stem == 'Lead Vocals')
     assert lead_index not in prepared
+    source = next(t['file'] for t in song['config']['tracks'] if Path(t['file']).stem == 'Lead Vocals')
+    assert Path(lead['out']) == Path(source).resolve()   # reverted: the source is what plays
+    for f in lead['artifacts']['left']:
+        if f['suggestion']['en'] != 'Regenerate that bit in Suno.':
+            assert f['suggestion']['en'].endswith(': regenerate that bit in Suno.')
 
 
 def test_dropout_becomes_regenerate_marker(tmp_path):
@@ -362,3 +370,10 @@ def test_sweep_cut_drop_keeps_the_rule_cut_pass_1_kept(tmp_path, monkeypatch):
     assert [d['id'] for d in lead['dropped']] == ['Lead Vocals:sweep_high_cut:1']
     left = [f for f in lead['artifacts']['left'] if f['code'] == 'ultrasonic']
     assert left and left[0]['suggestion'] == {'fr': 'coupe inutile', 'en': 'cut did nothing'}
+
+
+def test_left_suggestions_end_with_an_action():
+    from mastering_lab.premaster import NOT_KEPT, REVERTED
+    for text in (REVERTED, NOT_KEPT):
+        assert text['en'].endswith(': regenerate that bit in Suno.')
+        assert text['fr'].endswith(' : régénère ce passage dans Suno.')
