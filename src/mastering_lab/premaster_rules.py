@@ -5,7 +5,7 @@ import copy
 
 from .premaster_measure import band_threshold_db
 
-RULES_VERSION = 'premaster-rules-v3'
+RULES_VERSION = 'premaster-rules-v4'
 
 PRO_Q = 'FabFilter Pro-Q 4'
 SATURN = 'FabFilter Saturn 2'
@@ -55,9 +55,10 @@ def _low_cut_hz(role, m):
 
 
 class _Builder:
-    def __init__(self, name, role, m, song):
+    def __init__(self, name, role, m, song, id_prefix=''):
         self.name, self.role, self.m = name, role, m
         self.path = (song.get('paths') or {}).get(name)
+        self.id_prefix = id_prefix
         self.out = []
         self.count = {}
 
@@ -65,7 +66,7 @@ class _Builder:
             severity='info', strength_range=None):
         n = self.count[action] = self.count.get(action, 0) + 1
         self.out.append({
-            'id': f'{self.name}:{action}:{n}', 'stem': self.name, 'role': self.role,
+            'id': f'{self.name}:{self.id_prefix}{action}:{n}', 'stem': self.name, 'role': self.role,
             'code': code, 'action': action, 'plugin': plugin, 'params': params,
             'evidence': evidence or {}, 'severity': severity, 'default': True,
             'strength_range': strength_range if strength_range is not None else _default_range(action, params),
@@ -217,6 +218,79 @@ def candidates_for(name: str, role: str, measure: dict, song: dict) -> list:
             b.deharsh(3000, -2, q=1.5)
     else:  # drums, percussion: low cut only
         b.low_cut(slope=12 if role == 'percussion' else 24)
+    return b.out
+
+
+# ---- the artifact sweep (v0.33.0): stem findings -> corrective fixes ---------------------
+SWEEP_NOTCH_RANGE_DB = -4
+SWEEP_NOTCH_Q = 8
+HUM_NOTCH_GAIN_DB = -12
+HUM_NOTCH_Q = 20
+HUM_HARMONICS = (1, 2, 3)
+SWEEP_LOW_CUT = {'hz': 25, 'slope': 24}
+SWEEP_HIGH_CUT = {'hz': 20000, 'slope': 24}
+DECLICK_MAX_COUNT = 20          # more clicks than this: regenerate in Suno, not a de-click
+_SWEEP_ACTION = {'resonance': 'notch_dynamic', 'whistle': 'notch_dynamic', 'hum': 'notch',
+                 'rumble': 'low_cut', 'dc_offset': 'low_cut', 'ultrasonic': 'high_cut',
+                 'click': 'declick'}
+_SWEEP_FR = {'resonance': 'une resonance', 'whistle': 'un sifflement'}
+
+
+def sweep_fix_action(finding: dict):
+    """The action the toolkit uses for this finding, or None when there is no fix (dropout,
+    too many clicks, anything unknown): regenerate that bit in Suno."""
+    code = finding.get('code')
+    if code == 'click' and int(finding.get('count') or len(finding.get('times') or [])) > DECLICK_MAX_COUNT:
+        return None
+    if code in ('resonance', 'whistle', 'hum') and finding.get('freq_hz') is None:
+        return None
+    return _SWEEP_ACTION.get(code)
+
+
+def fixes_for_findings(stem: str, role: str, findings: list, path: str) -> list:
+    """Corrective fixes for the sweep's source findings, in the _Builder.add shape, with ids
+    `<stem>:sweep_<action>:<n>`. One low cut and one high cut at most."""
+    b = _Builder(stem, role, {}, {'paths': {stem: path}}, id_prefix='sweep_')
+    cut_done = set()
+    for f in findings:
+        action = sweep_fix_action(f)
+        if action is None:
+            continue
+        code, ev = f['code'], {'finding': f['code'], 'times': f.get('times') or []}
+        if action == 'notch_dynamic':
+            hz = float(f['freq_hz'])
+            b.add('notch_dynamic', PRO_Q, 'notch',
+                  {'hz': hz, 'range_db': SWEEP_NOTCH_RANGE_DB, 'q': SWEEP_NOTCH_Q,
+                   'threshold_db': band_threshold_db(path, hz, -3)},
+                  'sweep_' + code,
+                  f'The sweep found a {code} at {hz:g} Hz; dip it only when it rings.',
+                  f'Le balayage a trouve {_SWEEP_FR.get(code, code)} a {hz:g} Hz; on la baisse seulement quand elle sonne.',
+                  {**ev, 'hz': hz}, 'warn')
+        elif action == 'notch':
+            base = float(f['freq_hz'])
+            for k in HUM_HARMONICS:
+                hz = round(base * k, 2)
+                b.add('notch', PRO_Q, 'notch', {'hz': hz, 'gain_db': HUM_NOTCH_GAIN_DB, 'q': HUM_NOTCH_Q},
+                      'sweep_hum', f'Electrical hum: notch {hz:g} Hz.',
+                      f'Ronflement electrique : on creuse {hz:g} Hz.', {**ev, 'hz': hz}, 'warn')
+        elif action in ('low_cut', 'high_cut'):
+            if action in cut_done:
+                continue
+            cut_done.add(action)
+            if action == 'low_cut':
+                b.add('low_cut', PRO_Q, 'cut', dict(SWEEP_LOW_CUT), 'sweep_' + code,
+                      'Remove the inaudible rumble and offset below 25 Hz.',
+                      'On retire le grondement et le decalage inaudibles sous 25 Hz.', ev, 'warn')
+            else:
+                b.add('high_cut', PRO_Q, 'cut', dict(SWEEP_HIGH_CUT), 'sweep_' + code,
+                      'Filter the inaudible noise above 20 kHz.',
+                      'On filtre le bruit inaudible au-dessus de 20 kHz.', ev, 'warn')
+        elif action == 'declick':
+            spans = [[float(a), float(e)] for a, e in f.get('times') or []]
+            if spans:
+                b.add('declick', 'none', 'declick', {'spans_s': spans}, 'sweep_click',
+                      'Smooth over the clicks the sweep found.',
+                      'On efface les clics trouves par le balayage.', ev, 'warn', strength_range=[1, 1])
     return b.out
 
 

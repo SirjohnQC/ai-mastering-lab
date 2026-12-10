@@ -18,15 +18,17 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from . import artifact_sweep, repair_markers
 from .premaster_hermes import decide
 from .premaster_judge import JUDGE_VERSION, judge_mix, judge_stem, mono_fold_loss, stem_thresholds
 from .premaster_measure import measure_song, measure_stem, probe
-from .premaster_render import (PRO_C, PRO_DS, PRO_G, PRO_Q, PRODS_MIN_HZ, SATURN, fixes_for,
-                               render_all, uncacheable)
+from .premaster_render import (FAMILY, PRO_C, PRO_DS, PRO_G, PRO_Q, PRODS_MIN_HZ, SATURN, VOCAL_ROLES,
+                               fixes_for, render_all, uncacheable)
 from .premaster_roles import group_of_role, role_of
-from .premaster_rules import RULES_VERSION, candidates_for, open_questions
+from .premaster_rules import (RULES_VERSION, candidates_for, fixes_for_findings, open_questions,
+                              sweep_fix_action)
 
-SAFE_FAMILIES = ('cut', 'notch', 'deharsh')
+SAFE_FAMILIES = ('cut', 'notch', 'deharsh', 'declick')
 CALIBRATED_PLUGINS = (PRO_Q, SATURN, PRO_C, PRO_DS, PRO_G)
 MATCH_PEAK_DBFS = -1.0          # Before/After: both stay at or below this sample peak
 MATCH_MAX_LUFS = -14.0          # ... and never louder than this (as the spike)
@@ -359,6 +361,260 @@ def _probe_freqs(applied_fixes, after) -> list:
     return list(dict.fromkeys(hz))
 
 
+def _all_clicks(path, spectrum) -> list:
+    """Every click, not only the shown ones (ruling R4): de-click spans and the judge need all."""
+    x, sr = sf.read(str(path), dtype='float32', always_2d=True)
+    return artifact_sweep.find_clicks(x, sr, {**(spectrum or {}), 'click_max_findings': ALL_CLICKS})
+
+
+def _judge_print(res, before_measure, source, index, spectrum) -> dict:
+    """judge_stem on one print: measure it, add the probes and clicks its fixes need."""
+    after = measure_stem(res['out'])
+    before = dict(before_measure)
+    applied_fixes = [index[a['id']] for a in res['applied'] if a.get('id') in index]
+    if any(f['family'] == 'width' for f in applied_fixes):
+        before['mono_fold_loss_db'] = mono_fold_loss(source)
+        after['mono_fold_loss_db'] = mono_fold_loss(res['out'])
+    freqs = _probe_freqs(applied_fixes, after)
+    if freqs:                       # R25/R26: ring level and prominence, source vs print
+        before['probe'], after['probe'] = probe(source, freqs), probe(res['out'], freqs)
+    notch_hz = _notch_freqs(applied_fixes)
+    if notch_hz:                    # R33: each notch's job, at its centre on fine frames
+        before['notch_probe'] = probe(source, notch_hz, fine=True)
+        after['notch_probe'] = probe(res['out'], notch_hz, fine=True)
+    declicks = [f for f in applied_fixes if f['family'] == 'declick']
+    if declicks:
+        after['clicks'] = _all_clicks(res['out'], spectrum)     # R5: never judged blind
+        before['rms_dbfs'], after['rms_dbfs'] = _declick_levels(source, declicks)
+    return judge_stem(before, after, applied_fixes)
+
+
+def _declick_levels(source, declicks):
+    """(source RMS, de-clicked source RMS) in dBFS, unrounded. The judge's level check is about
+    the de-click alone: the print's level also moves with every other fix of its chain."""
+    from .premaster_standins import declick
+    x, sr = sf.read(str(source), dtype='float64', always_2d=True)
+    y = declick(x, sr, [s for f in declicks for s in f['params']['spans_s']])
+    rms = lambda z: float(20 * np.log10(max(float(np.sqrt((z.mean(axis=1) ** 2).mean())), 1e-12)))
+    return rms(x), rms(y)
+
+
+def _rerender(sources, plan, which, results, out_dir, render_kw, stop) -> set:
+    """Render `which` stems again from `plan` and put the results in `results`. The full stem
+    dict keeps each print's stem-<index> name; stems not re-planned come back 'no fixes' at no
+    cost and are ignored here. Returns the files made."""
+    again = render_all(sources, {n: plan[n] for n in which if n in plan}, out_dir, **render_kw)
+    _check_stop(stop)
+    for n in which:
+        res = again.get(n) or {}
+        results[n] = res if _printed(res) else {'out': str(sources[n]), 'applied': [],
+                                               'failed': res.get('failed') or [], 'untouched': True,
+                                               'reason': res.get('reason') or 'nothing left to apply',
+                                               **({'transient': True} if res.get('transient') else {})}
+    return {r.get('out') for r in again.values()}
+
+
+# ---- the artifact sweep (v0.33.0) ------------------------------------------------------------
+ALL_CLICKS = 1000
+UNCAPPED = {'res_max_findings': 1000, 'click_max_findings': ALL_CLICKS}
+
+
+class _SweepError(Exception):
+    pass
+
+REGENERATE = {'fr': 'Régénère ce passage dans Suno.', 'en': 'Regenerate that bit in Suno.'}
+STILL_THERE = {'fr': 'La correction n\'a pas suffi : régénère ce passage dans Suno.',
+               'en': 'The fix was not enough: regenerate that bit in Suno.'}
+REVERTED = {'fr': 'Ce stem reste tel quel : le pré-master y ajoutait un défaut.',
+            'en': 'This stem is left untouched: the pre-master added a flaw to it.'}
+NOT_KEPT = {'fr': 'Le pré-master n\'a pas été gardé pour cette chanson.',
+            'en': 'The pre-master was not kept for this song.'}
+
+
+def _is_muted(res) -> bool:
+    return _printed(res) and any(a.get('action') == 'level' and (a.get('params') or {}).get('mute')
+                                 for a in res.get('applied') or [])
+
+
+def _drop_reason(n, finding, drops):
+    """The judge's reason for dropping the sweep fix this finding asked for, or None."""
+    fam = FAMILY.get(sweep_fix_action(finding))
+    hits = [d for d in drops if d.get('family') == fam
+            and (not d.get('id') or str(d['id']).startswith(f'{n}:sweep_'))]
+    if not hits:
+        return None
+    if finding.get('freq_hz') is not None and any(d.get('hz') is not None for d in hits):
+        hz = float(finding['freq_hz'])
+        hits.sort(key=lambda d: abs(float(d['hz']) - hz) if d.get('hz') is not None else float('inf'))
+    return {'fr': hits[0].get('reason_fr'), 'en': hits[0].get('reason_en')}
+
+
+def _left(n, findings, drops, fallback) -> list:
+    """Source findings still in the final output, each with what to do about it."""
+    out = []
+    for f in findings:
+        g = dict(f)
+        if sweep_fix_action(f) is None:
+            g['suggestion'] = dict(REGENERATE)
+        else:
+            g['suggestion'] = _drop_reason(n, f, drops) or dict(fallback)
+        out.append(g)
+    return out
+
+
+def _at(finding) -> str:
+    from .spectrum_check import _clock
+    times = finding.get('times') or []
+    return _clock(times[0][0]) if times else 'all along'
+
+
+def _sweep_markers(root, folder, artifacts, notes) -> None:
+    """A `regenerate` repair marker per span of each left finding the toolkit can't fix.
+    Never duplicates (same note and start); a failed write is a note, not a failed run."""
+    new = []
+    for n, a in artifacts.items():
+        for f in a['left']:
+            if sweep_fix_action(f) is not None:
+                continue
+            for s, e in f.get('times') or []:
+                start = int(float(s) * 1000)
+                new.append({'start_ms': start, 'end_ms': max(start + 1, int(np.ceil(float(e) * 1000))),
+                            'action': 'regenerate', 'issue': 'digital_artifact',
+                            'notes': f"found by the AI sweep: {n} {f['code']}"})
+    if not new:
+        return
+    try:
+        existing = repair_markers.read_markers(root, folder)
+        seen = {(m['notes'], m['start_ms']) for m in existing}
+        add = []
+        for m in new:
+            if (m['notes'], m['start_ms']) not in seen:
+                seen.add((m['notes'], m['start_ms']))
+                add.append(m)
+        if add:
+            repair_markers.write_markers(root, folder, existing + add)
+    except Exception as exc:
+        notes.append(f'repair markers not saved: {type(exc).__name__}: {exc}')
+
+
+def _sweep_stems(names, sources, roles, measures, results, plan, index, settings, *, root, folder,
+                 out_dir, render_kw, stop, progress) -> dict:
+    """Sweep each stem's source and current output for artifacts. Source findings still in the
+    print get toolkit fixes (re-render once, judge, drop, re-render once); a stem whose print
+    adds an artifact is left untouched; what no fix can reach becomes a `regenerate` marker.
+    Updates `results` and `index` in place. Returns {'artifacts', 'plan', 'made', 'judged',
+    'reasons', 'source', 'notes'}."""
+    spectrum = settings.get('spectrum') or {}
+    uncapped = {**settings, 'spectrum': {**spectrum, **UNCAPPED}}
+    art, src_found, labels, ctx, extras, src_full = {}, {}, {}, {}, {}, {}
+    made, judged, reasons, notes, drops = set(), {}, {}, [], {}
+
+    def sweep(n, path, cfg=settings):
+        others, vocal = ctx[n]
+        r = artifact_sweep.sweep_stem(path, cfg, others=others, vocal=vocal)
+        if r['error']:
+            raise _SweepError(r['error'])
+        return r['findings']
+
+    def label(n):
+        """label_findings on the shown (capped) findings, then checked against uncapped
+        sweeps: a finding that only moved past the cap (another ring rose or fell) is
+        neither 'added' nor 'fixed'."""
+        res = results.get(n) or {}
+        if not _printed(res):
+            return {'fixed': [], 'source': list(src_found[n]), 'added': []}
+        lab = artifact_sweep.label_findings(src_found[n], sweep(n, res['out']))
+        if lab['added']:
+            if n not in src_full:
+                src_full[n] = sweep(n, sources[n], uncapped)
+            lab['added'] = artifact_sweep.label_findings(lab['added'], src_full[n])['fixed']
+        if lab['fixed']:
+            check = artifact_sweep.label_findings(lab['fixed'], sweep(n, res['out'], uncapped))
+            lab['fixed'], lab['source'] = check['fixed'], lab['source'] + check['source']
+        return lab
+
+    def full_clicks(n, f):
+        if f.get('code') == 'click' and sweep_fix_action(f) == 'declick':
+            every = _all_clicks(sources[n], spectrum)
+            if every:
+                return {**f, 'times': every[0]['times']}
+        return f
+
+    for n in names:
+        _check_stop(stop)
+        a = art[n] = {'fixed': [], 'left': [], 'added': [], 'reverted': False, 'skipped': None, 'error': None}
+        if measures[n].get('silent'):
+            a['skipped'] = 'silent'
+            continue
+        if _is_muted(results.get(n) or {}):
+            a['skipped'] = 'muted'
+            continue
+        try:
+            info = sf.info(str(sources[n]))
+            others = artifact_sweep.mix_others([sources[m] for m in names if m != n],
+                                               info.samplerate, info.frames)
+            ctx[n] = (others, roles[n] in VOCAL_ROLES)
+            src_found[n] = sweep(n, sources[n])
+            labels[n] = label(n)
+            fx = fixes_for_findings(n, roles[n], [full_clicks(n, f) for f in labels[n]['source']],
+                                    str(sources[n]))
+        except _Stopped:
+            raise
+        except _SweepError as exc:
+            a['error'] = str(exc)
+            labels.pop(n, None)
+            continue
+        except (ValueError, OSError, RuntimeError) as exc:
+            a['error'] = f'{type(exc).__name__}: {exc}'
+            labels.pop(n, None)
+            continue
+        if fx:
+            extras[n] = fx
+
+    if extras:
+        _say(progress, f'{folder.name}: pre-master, fixing what the sweep found in {len(extras)} stem(s)')
+        for n, fx in extras.items():
+            plan[n] = list(plan.get(n) or []) + fx
+            index.update({f['id']: f for f in fx})
+        made |= _rerender(sources, plan, list(extras), results, out_dir, render_kw, stop)
+        for n in extras:
+            _check_stop(stop)
+            if _printed(results[n]):
+                judged[n] = _judge_print(results[n], measures[n], sources[n], index, spectrum)
+                if judged[n]['drop']:
+                    drops[n] = judged[n]['drop']
+        if drops:
+            plan = _drop_fixes(plan, drops)
+            made |= _rerender(sources, plan, list(drops), results, out_dir, render_kw, stop)
+        for n in extras:
+            _check_stop(stop)
+            try:
+                labels[n] = label(n)
+            except _Stopped:
+                raise
+            except _SweepError as exc:
+                art[n]['error'] = str(exc)
+                labels.pop(n, None)
+            except (ValueError, OSError, RuntimeError) as exc:
+                art[n]['error'] = f'{type(exc).__name__}: {exc}'
+                labels.pop(n, None)
+
+    for n, lab in labels.items():
+        a = art[n]
+        if lab['added']:
+            f = lab['added'][0]
+            reasons[n] = f"the pre-master added {f['code']} at {_at(f)}; this stem is left untouched"
+            results[n] = {'out': str(sources[n]), 'applied': [], 'failed': [], 'untouched': True,
+                          'reason': reasons[n]}
+            plan[n] = []            # the safe subset must not print it again
+            a.update(added=lab['added'], reverted=True, left=_left(n, src_found[n], [], REVERTED))
+        else:
+            a.update(fixed=lab['fixed'], left=_left(n, lab['source'], drops.get(n) or [], STILL_THERE))
+    _sweep_markers(root, folder, art, notes)
+    return {'artifacts': art, 'plan': plan, 'made': made, 'judged': judged, 'reasons': reasons,
+            'source': src_found, 'notes': notes}
+
+
 # ---- the run ---------------------------------------------------------------------------------
 def run_premaster(config: dict, folder: Path, target_dir: Path, *, root: Path, hermes=True, ask=None,
                   runner=None, render_mix_fn=None, stop=None, progress=None,
@@ -434,41 +690,29 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     _check_stop(stop)
     dropped = {}
     judged = {}
+    spectrum = settings.get('spectrum') or {}
     for n in names:
         res = results.get(n) or {}
         if not _printed(res):
             continue
-        after = measure_stem(res['out'])
-        before = dict(measures[n])
-        applied_fixes = [index[a['id']] for a in res['applied'] if a.get('id') in index]
-        if any(f['family'] == 'width' for f in applied_fixes):
-            before['mono_fold_loss_db'] = mono_fold_loss(sources[n])
-            after['mono_fold_loss_db'] = mono_fold_loss(res['out'])
-        freqs = _probe_freqs(applied_fixes, after)
-        if freqs:                       # R25/R26: ring level and prominence, source vs print
-            before['probe'], after['probe'] = probe(sources[n], freqs), probe(res['out'], freqs)
-        notch_hz = _notch_freqs(applied_fixes)
-        if notch_hz:                    # R33: each notch's job, at its centre on fine frames
-            before['notch_probe'] = probe(sources[n], notch_hz, fine=True)
-            after['notch_probe'] = probe(res['out'], notch_hz, fine=True)
-        verdict = judge_stem(before, after, applied_fixes)
-        judged[n] = verdict
-        if verdict['drop']:
-            dropped[n] = verdict['drop']
+        judged[n] = _judge_print(res, measures[n], sources[n], index, spectrum)
+        if judged[n]['drop']:
+            dropped[n] = judged[n]['drop']
     if dropped:
         _say(progress, f'{folder.name}: pre-master, re-rendering {len(dropped)} stem(s) without dropped fixes')
         plan = _drop_fixes(plan, dropped)
-        # Full stem dict keeps each print's stem-<index> name; stems not re-planned come back
-        # 'no fixes' at no cost and are ignored here.
-        again = render_all(sources, {n: plan[n] for n in dropped if n in plan}, out_dir, **render_kw)
-        made |= {r.get('out') for r in again.values()}
-        _check_stop(stop)
-        for n in dropped:
-            res = again.get(n) or {}
-            results[n] = res if _printed(res) else {'out': str(sources[n]), 'applied': [],
-                                                   'failed': res.get('failed') or [], 'untouched': True,
-                                                   'reason': res.get('reason') or 'nothing left to apply',
-                                                   **({'transient': True} if res.get('transient') else {})}
+        made |= _rerender(sources, plan, list(dropped), results, out_dir, render_kw, stop)
+
+    # ---- artifact sweep: fix what the toolkit can, revert what the print added, mark the rest ----
+    _check_stop(stop)
+    _say(progress, f'{folder.name}: pre-master, sweeping the stems for artifacts')
+    sweep = _sweep_stems(names, sources, roles, measures, results, plan, index, settings, root=root,
+                         folder=folder, out_dir=out_dir, render_kw=render_kw, stop=stop, progress=progress)
+    plan, made = sweep['plan'], made | sweep['made']
+    for n, v in sweep['judged'].items():
+        old = judged.get(n) or {}
+        judged[n] = {'drop': (old.get('drop') or []) + v['drop'],
+                     'notes': list(dict.fromkeys((old.get('notes') or []) + v.get('notes', [])))}
 
     # ---- whole mix: balanced premix before/after, then safe subset, then none ----
     from .auto_mix_candidates import candidate_configs
@@ -536,6 +780,9 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
                                             'reasons_fr': ['aucune correction sûre à imprimer']}
     if mode == 'none':
         results, prints = {}, {}
+        for n, a in sweep['artifacts'].items():      # nothing printed: every finding is left
+            if n in sweep['source'] and not a['reverted']:
+                a.update(fixed=[], added=[], left=_left(n, sweep['source'][n], [], NOT_KEPT))
 
     before_wav = after_wav = None
     match = None
@@ -565,7 +812,10 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         stems_report[n] = {'role': roles[n], 'applied': applied,
                            'dropped': (judged.get(n) or {}).get('drop', []),
                            'judge_notes': (judged.get(n) or {}).get('notes', []),
-                           'failed': res.get('failed') or [], 'hermes_reasons': reasons}
+                           'failed': res.get('failed') or [], 'hermes_reasons': reasons,
+                           'artifacts': sweep['artifacts'][n]}
+        if n in sweep['reasons']:
+            stems_report[n]['reason'] = sweep['reasons'][n]
         if res.get('transient'):
             stems_report[n]['transient'] = True
         if any(_is_deess(a, prods_matched=matched_ds) for a in applied):
@@ -581,6 +831,8 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         'after_wav': str(after_wav) if after_wav else None,
         'loudness_match': match,
         'deesser_stems': deesser,
+        'artifacts_checked': True,
+        'notes': sweep['notes'],
         'signature': signature,
         'seconds': round(float(time.monotonic() - start), 2),
     }

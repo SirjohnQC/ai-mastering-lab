@@ -113,6 +113,23 @@ def test_sweep_stem_finds_injected_tone_and_whistle(tmp_path):
     assert all(f['code'] != 'lossy_cutoff' for f in r['findings'])
 
 
+def test_sweep_stem_finds_6k_vocal_whistle(tmp_path):
+    # scan_vocal_whistles searches 3.5-12 kHz: a steady 6 kHz whistle on a vocal stem.
+    x = _base()
+    t = np.arange(len(x)) / SR
+    on = (t >= 2.0) & (t < 4.0)
+    x += (_db(-30) * np.sin(2 * np.pi * 6000 * t) * on)[:, None]
+    p = tmp_path / 'vocal.wav'
+    sf.write(str(p), x, SR, subtype='FLOAT')
+    r = aw.sweep_stem(p, {'spectrum': CFG}, vocal=True)
+    assert r['error'] is None
+    hits = [f for f in r['findings'] if f['code'] == 'whistle']
+    assert hits and abs(hits[0]['freq_hz'] - 6000) < 30
+    assert 1.5 < hits[0]['times'][0][0] < 2.5
+    assert not [f for f in aw.sweep_stem(p, {'spectrum': CFG}, vocal=False)['findings']
+                if f['code'] == 'whistle']
+
+
 def test_label_findings_fixed_source_added():
     res_a = {'code': 'resonance', 'freq_hz': 2400.0, 'times': [[1.0, 5.0]]}
     res_b = {'code': 'resonance', 'freq_hz': 2440.0, 'times': [[1.0, 5.0]]}

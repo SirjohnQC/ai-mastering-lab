@@ -189,7 +189,7 @@ def _check_declick(before, after, fix):
     drift = abs(float(after['rms_dbfs']) - float(before['rms_dbfs']))
     if drift >= DECLICK_MAX_RMS_CHANGE_DB:
         return (f'The de-click changed the level ({drift:.2f} dB).',
-                f'Le déclic a changé le niveau ({drift:.2f} dB).')
+                f'La suppression des clics a changé le niveau ({drift:.2f} dB).')
     return None
 
 

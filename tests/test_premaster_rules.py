@@ -31,7 +31,7 @@ def by(cs, action, hz=None):
 
 class PremasterRulesTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(RULES_VERSION, 'premaster-rules-v3')
+        self.assertEqual(RULES_VERSION, 'premaster-rules-v4')
 
     def test_lead_vocal(self):
         cs = cands('0 Lead Vocals')

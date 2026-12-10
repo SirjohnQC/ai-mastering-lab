@@ -35,6 +35,16 @@ def real_modules(monkeypatch):
             importlib.import_module(name)
 
 
+@pytest.fixture(autouse=True)
+def no_sweep(monkeypatch):
+    """The artifact sweep (v0.33.0) has its own tests in test_premaster_sweep.py. Here it finds
+    nothing, so these tests keep checking the judge, the renders and the cache alone (on the
+    stand-ins the bass print's compressor + high cut reads as clicks and would be reverted)."""
+    from mastering_lab import artifact_sweep
+    monkeypatch.setattr(artifact_sweep, 'sweep_stem',
+                        lambda path, settings, **kw: {'findings': [], 'error': None})
+
+
 def _write(folder, name, audio):
     sf.write(folder / f'{name}.wav', audio.astype('float32'), SR, subtype='FLOAT')
 
