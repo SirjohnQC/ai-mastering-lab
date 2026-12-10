@@ -2581,5 +2581,7 @@ class AlbumStudioPage(QWidget):
         if self._worker is not None and self._worker.isRunning():
             self._worker.cancel()
             self._retire(self._worker)
-        self._retire(self._intelligence_worker)
+        if self._intelligence_worker is not None and self._intelligence_worker.isRunning():
+            self._intelligence_worker.wait(5000)
+        self._retire(self._intelligence_worker)     # still running after that: orphaned, not destroyed
         self._retire(self._recognition_worker)
