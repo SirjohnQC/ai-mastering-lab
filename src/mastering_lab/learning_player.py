@@ -108,6 +108,58 @@ def prepare_car_pair(song_master, reference, settings: dict, cache_dir, *, secon
     return out
 
 
+EXCERPT_PEAK_DBFS = -1.0
+EXCERPT_LUFS_MIN_S = 0.4  # pyloudnorm needs one 400 ms block; shorter excerpts are matched on RMS
+
+
+def _excerpt_level(audio: np.ndarray, rate: int) -> float:
+    if len(audio) < EXCERPT_LUFS_MIN_S * rate:
+        rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if len(audio) else 0.0
+        return 20 * math.log10(max(rms, 1e-9))
+    return _loudness(audio, rate)
+
+
+def prepare_excerpt(path, at_s: float, cache_dir, *, before_s: float = 1.5, after_s: float = 2.5,
+                    target_lufs: float | None = None) -> Path:
+    """A cached WAV of `path` from `before_s` before to `after_s` after `at_s` (clipped to the file).
+
+    With `target_lufs`, it is gain-matched to that integrated loudness, measured over the
+    excerpt (RMS under 0.4 s); the sample peak never goes above -1 dBFS.
+    """
+    source = Path(path)
+    cache = Path(cache_dir)
+    cache.mkdir(parents=True, exist_ok=True)
+    parts = [file_signature(source), repr(float(at_s)), repr(float(before_s)), repr(float(after_s)),
+             'none' if target_lufs is None else repr(float(target_lufs))]
+    out = cache / f"{hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()[:24]}_excerpt.wav"
+    if out.exists():
+        return out
+    if source.suffix.casefold() == '.mp3':
+        audio, rate = load_audio(source)
+        start = max(0, int(round((at_s - before_s) * rate)))
+        stop = min(len(audio), int(round((at_s + after_s) * rate)))
+        audio = audio[start:stop]
+    else:
+        info = sf.info(str(source))
+        rate = int(info.samplerate)
+        start = max(0, int(round((at_s - before_s) * rate)))
+        stop = min(int(info.frames), int(round((at_s + after_s) * rate)))
+        audio, _ = sf.read(str(source), start=start, stop=max(start, stop), dtype='float32', always_2d=True)
+    if not len(audio):
+        raise ValueError('The excerpt is empty: the time is past the end of the file.')
+    audio = np.ascontiguousarray(audio, dtype=np.float32)
+    if target_lufs is not None:
+        level = _excerpt_level(audio, rate)
+        if level > SILENCE_FLOOR:   # never turn (near) silence up to the target
+            audio = audio * np.float32(10 ** ((float(target_lufs) - level) / 20))
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    ceiling = 10 ** (EXCERPT_PEAK_DBFS / 20)
+    if peak > ceiling:
+        audio = audio * np.float32(ceiling / peak)
+    _write(out, audio.astype(np.float32), rate)
+    return out
+
+
 class CarPlayer:
     """Thin wrapper over LiveAB: flipping song/reference keeps the playback position."""
 

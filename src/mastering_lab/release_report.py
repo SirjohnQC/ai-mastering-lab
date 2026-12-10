@@ -258,6 +258,10 @@ def _mix_verdict_lines(rep) -> list[tuple[str, str]]:
             en += f'; with EQ cuts only: {safe_en}'
         return [(fr + '. La chanson a été produite sans le pré-master.',
                  en + '. The song was produced without the pre-master.')]
+    if mode == 'none':      # m1: nothing was printed, so the whole mix was never checked
+        return [("Pré-master IA non gardé : aucun stem n'avait de correction à garder ; "
+                 'la chanson a été produite sans lui.',
+                 'AI pre-master not kept: no stem had a fix to keep; the song was produced without it.')]
     if mode == 'safe_subset':
         full_fr, full_en = _judge_reasons(judge.get('full'))
         dropped = rep.get('not_kept_safe_subset') if isinstance(rep.get('not_kept_safe_subset'), dict) else {}
@@ -399,3 +403,139 @@ def could_sound_better(verdict, report, ratings, installed, *, pass_stars: int) 
                 'code': 'low_rating', 'target': 'master', 'plugin': None, 'action': 'none',
                 'params': {}, 'evidence': {'rating': name, 'stars': stars}, 'severity': 'note'}})
     return found[:MAX_IMPROVEMENTS]
+
+
+# ---- hidden artifacts (the stem sweep and the master's clicks) --------------------------
+
+ARTIFACTS_PER_STEM = 5
+ARTIFACTS_PER_SONG = 8
+_STRENGTH = {'block': 3, 'warn': 2, 'note': 1}
+_PRODUCE_AGAIN = ('produis à nouveau pour vérifier les stems', 'produce again to check the stems')
+
+
+def _stem_sources(result: dict) -> dict:
+    """{stem name: source path}, named like the pre-master names them (file stem, ' (i)' on a
+    repeat). The report stores no print path, so a stem line plays its source."""
+    files = []
+    for rep in (result.get('album_candidate_reports') or {}).values():
+        tracks = rep.get('tracks') if isinstance(rep, dict) else None
+        if isinstance(tracks, list) and tracks:
+            files = [str(t.get('file')) for t in tracks if isinstance(t, dict) and t.get('file')]
+            break
+    out, seen = {}, set()
+    for i, f in enumerate(files):
+        name = Path(f).stem
+        if name in seen:
+            name = f'{name} ({i})'
+        seen.add(name)
+        out[name] = f
+    return out
+
+
+def _folder_source(result: dict, name: str) -> str | None:
+    folder = result.get('album_source')
+    if not folder:
+        return None
+    for suffix in ('.wav', '.flac', '.WAV', '.FLAC'):
+        p = Path(folder) / f'{name}{suffix}'
+        if p.is_file():
+            return str(p)
+    return None
+
+
+def _strength(f: dict) -> tuple:
+    prom = f.get('prominence_db')
+    return (_STRENGTH.get(f.get('severity'), 0), float(prom) if _num(prom) is not None else 0.0)
+
+
+def _first_time(f: dict):
+    times = f.get('times') or []
+    try:
+        return float(times[0][0])
+    except (IndexError, TypeError, ValueError):
+        return None
+
+
+def _finding_line(who_fr, who_en, f, path, stem) -> dict:
+    sug = f.get('suggestion') if isinstance(f.get('suggestion'), dict) else {}
+    fr = f'{who_fr} : {f.get("fr") or f.get("en") or f.get("code")}'
+    en = f'{who_en}: {f.get("en") or f.get("fr") or f.get("code")}'
+    if sug.get('fr') or sug.get('en'):
+        fr += ' ' + str(sug.get('fr') or sug.get('en'))
+        en += ' ' + str(sug.get('en') or sug.get('fr'))
+    return {'fr': fr, 'en': en, 'stem': stem, 'code': f.get('code'), 'at_s': _first_time(f),
+            'path': path, '_strength': _strength(f)}
+
+
+def _short(text) -> str:
+    return str(text or '').strip().rstrip('.')
+
+
+def hidden_artifacts(result: dict, master_findings: list[dict] | None) -> dict:
+    """What the stem sweep and the master check left, for the LEARNING "Hidden artifacts" row.
+
+    `master_findings` is the release report's spectrum list (its 'click' findings become
+    master lines); None means the master was not checked. Lines are strongest first, at most
+    ARTIFACTS_PER_STEM per stem and ARTIFACTS_PER_SONG in all; the rest are counted in 'more'.
+    A stem's sweep error gives a "not checked" line instead of its findings. The row is
+    informational: each line's own text says what to do next.
+    """
+    r = result if isinstance(result, dict) else {}
+    rep = r.get('album_premaster') if isinstance(r.get('album_premaster'), dict) else {}
+    checked_report = (bool(rep.get('enabled')) and rep.get('artifacts_checked') is True
+                      and rep.get('mode') in ('full', 'safe_subset', 'none') and not rep.get('error'))
+    candidates, fixed, swept, more = [], [], 0, 0
+    if checked_report:
+        stems = rep.get('stems') if isinstance(rep.get('stems'), dict) else {}
+        sources = None
+        for name, entry in stems.items():
+            a = (entry or {}).get('artifacts') if isinstance(entry, dict) else None
+            if not isinstance(a, dict) or a.get('skipped'):
+                continue
+            if a.get('error'):
+                err = str(a['error'])
+                candidates.append({
+                    'fr': f'{name} : pas vérifié ({err}). Produis à nouveau pour le vérifier.',
+                    'en': f'{name}: not checked ({err}). Produce again to check it.',
+                    'stem': name, 'code': 'not_checked', 'at_s': None, 'path': None,
+                    '_strength': (9, 0.0)})
+                continue
+            swept += 1
+            for f in a.get('fixed') or []:
+                if isinstance(f, dict):
+                    fixed.append((f'{name} : {_short(f.get("fr") or f.get("en"))}',
+                                  f'{name}: {_short(f.get("en") or f.get("fr"))}'))
+            if a.get('reverted'):
+                for f in (a.get('added') or [])[:1]:
+                    if isinstance(f, dict):
+                        fixed.append((f'{name} : {_short(f.get("fr") or f.get("en"))} — '
+                                      'pré-master retiré, original gardé',
+                                      f'{name}: {_short(f.get("en") or f.get("fr"))} — '
+                                      'pre-master put back to the original'))
+            left = sorted((f for f in a.get('left') or [] if isinstance(f, dict)), key=_strength, reverse=True)
+            if not left:
+                continue
+            if sources is None:
+                sources = _stem_sources(r)
+            path = sources.get(name) or _folder_source(r, name)
+            candidates += [_finding_line(name, name, f, path, name) for f in left[:ARTIFACTS_PER_STEM]]
+            more += max(0, len(left) - ARTIFACTS_PER_STEM)
+    if master_findings is not None:
+        master = r.get('file')
+        clicks = sorted((f for f in master_findings if isinstance(f, dict) and f.get('code') == 'click'),
+                        key=_strength, reverse=True)
+        candidates += [_finding_line('Master', 'Master', f, master, None) for f in clicks]
+    candidates.sort(key=lambda line: line['_strength'], reverse=True)    # stable: stems before the master
+    lines = [{k: v for k, v in line.items() if k != '_strength'} for line in candidates[:ARTIFACTS_PER_SONG]]
+    more += max(0, len(candidates) - ARTIFACTS_PER_SONG)
+    checked = swept + (1 if master_findings is not None else 0)
+    if not checked_report:
+        state, reason = 'not_checked', _PRODUCE_AGAIN
+    elif lines:
+        state, reason = 'left', None
+    elif master_findings is None:
+        state, reason = 'not_checked', ('le master n\'a pas encore été vérifié', 'the master has not been checked yet')
+    else:
+        state, reason = 'clean', None
+    return {'state': state, 'checked': checked, 'lines': lines, 'more': more, 'fixed': fixed,
+            'reason': reason}

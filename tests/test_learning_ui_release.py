@@ -265,3 +265,65 @@ def test_failed_release_check_retries_after_restart(tmp_path, qapp):
     page = page_for(tmp_path, reports)
     assert reports.calls == 2 and page.next_step.code == 'done'
     page.close()
+
+
+def _swept(tmp_path, stems, loudness=None):
+    folder = tmp_path / 'stems_src'
+    folder.mkdir(exist_ok=True)
+    for name in stems:
+        (folder / f'{name}.wav').write_bytes(b'')
+    return {'album_source': str(folder), 'album_premaster': {
+        'enabled': True, 'mode': 'full', 'artifacts_checked': True, 'notes': [], 'loudness_match': loudness,
+        'stems': {n: {'role': 'other', 'applied': [], 'artifacts': {
+            'fixed': [], 'left': left, 'added': [], 'reverted': False, 'skipped': None, 'error': None}}
+            for n, left in stems.items()}}}
+
+
+def _click(at):
+    return {'code': 'click', 'severity': 'warn', 'freq_hz': None, 'times': [[at, at + 0.01]],
+            'prominence_db': 30.0, 'fr': f'Un clic à {at:g}.', 'en': f'A click at {at:g}.',
+            'suggestion': {'fr': 'Régénère ce passage dans Suno.', 'en': 'Regenerate that bit in Suno.'}}
+
+
+def test_hidden_artifacts_row_clean(tmp_path, qapp):
+    track, h, reports = setup(tmp_path, result_extra=_swept(tmp_path, {'Drums': [], 'Bass': []}))
+    page = page_for(tmp_path, reports)
+    block = page.blocks[track['path']]
+    assert not block.artifacts_frame.isHidden()
+    assert 'Hidden artifacts' in block.artifacts_label.text()
+    assert '✅ No hidden artifacts: 2 stems and the master checked.' in block.artifacts_label.text()
+    assert sum(not b.isHidden() for b in block.artifact_buttons) == 0
+    assert page.next_step.code == 'done'        # informational: no new blocking step
+    page.set_language('fr')
+    assert '✅ Aucun artefact caché : 2 stems et le master vérifiés.' in block.artifacts_label.text()
+    page.close()
+
+
+def test_hidden_artifacts_row_lines_and_listen(tmp_path, qapp, monkeypatch):
+    from mastering_lab import learning_ui
+    from tests.test_learning_ui import FakePlayer
+    extra = _swept(tmp_path, {'Lead': [_click(12.0), _click(40.0)], 'Bass': []},
+                   loudness={'matched_lufs': -18.5})
+    track, h, reports = setup(tmp_path, result_extra=extra, spectrum=[_click(70.0)])
+    calls = []
+
+    def fake_excerpt(path, at_s, cache_dir, **kw):
+        calls.append((path, at_s, kw.get('target_lufs')))
+        return tmp_path / 'excerpt.wav'
+    monkeypatch.setattr(learning_ui, 'prepare_excerpt', fake_excerpt)
+    page = page_for(tmp_path, reports)
+    player = FakePlayer()
+    page._player_factory = lambda: player
+    block = page.blocks[track['path']]
+    shown = [b for b in block.artifact_buttons if not b.isHidden()]
+    assert len(shown) == 3                  # two Lead clicks and the master click
+    assert all(b.text() == '▶ Listen' for b in shown)
+    assert 'Lead: A click at 12. Regenerate that bit in Suno.' in block.artifact_texts[0].text()
+    assert page.next_step.code == 'review_spectrum'    # the master click flows through the spectrum row
+    shown[0].click()
+    assert calls == [(str(tmp_path / 'stems_src' / 'Lead.wav'), 12.0, -18.5)]
+    assert player.pair == {'plain': tmp_path / 'excerpt.wav'} and player.current == 'plain'
+    assert player.playing
+    shown[0].click()                         # the same excerpt again pauses, without preparing again
+    assert not player.playing and len(calls) == 1
+    page.close()

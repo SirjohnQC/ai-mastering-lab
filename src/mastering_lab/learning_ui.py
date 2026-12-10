@@ -16,7 +16,7 @@ from .learning_audio import file_sha256, file_signature
 from .learning_check import REASON_TEXT, apply_ratings, check_fingerprint, check_song
 from .learning_library import (_key, add_paths, analysis_settings_hash, analyze_entry, load_library,
                                needs_analysis, remove_path, save_library, set_target)
-from .learning_player import CarPlayer, prepare_car_pair
+from .learning_player import CarPlayer, prepare_car_pair, prepare_excerpt
 from .learning_simulate import DEFAULT_SETTINGS, load_settings_checked
 from .learning_state import (PRODUCED, NextStep, blocked_reasons, check_for, load_state, mark_spectrum_seen,
                              next_step, premaster_record, ratings_for, ready_summary, save_state,
@@ -24,8 +24,8 @@ from .learning_state import (PRODUCED, NextStep, blocked_reasons, check_for, loa
                              spectrum_seen, store_check, store_premaster_record, vocal_skipped)
 from .learning_ui_text import ACTIONS, ALBUM_ACTIONS, TEXT
 from .plugin_suggest import load_installed
-from .release_report import (build_report, could_sound_better, report_for, report_key, store_report,
-                             what_was_done)
+from .release_report import (ARTIFACTS_PER_SONG, build_report, could_sound_better, hidden_artifacts,
+                             report_for, report_key, store_report, what_was_done)
 from .release_rules import format_rules, release_settings
 from .ui_language import get_language
 
@@ -155,6 +155,25 @@ class CarPairWorker(QThread):
             self.done.emit(track_path, source, pair, error)
 
 
+class ExcerptWorker(QThread):
+    """Prepares one level-matched "Hidden artifacts" excerpt; the page plays it as source 'plain'."""
+    done = Signal(str, str, object, str)  # track path, source ('plain'), pair or None, error
+
+    def __init__(self, track_path, path, at_s, target_lufs, cache_dir, parent=None):
+        super().__init__(parent)
+        self.args = (track_path, path, at_s, target_lufs, cache_dir)
+        self.stop = threading.Event()
+
+    def run(self):
+        track_path, path, at_s, target_lufs, cache_dir = self.args
+        try:
+            pair, error = {'plain': prepare_excerpt(path, at_s, cache_dir, target_lufs=target_lufs)}, ''
+        except Exception as exc:  # unreadable file, time past the end, disk full...
+            pair, error = None, str(exc) or type(exc).__name__
+        if not self.stop.is_set():
+            self.done.emit(track_path, 'plain', pair, error)
+
+
 class _TrackBlock(QFrame):
     def __init__(self, page: 'LearningPage', track: dict, number: int):
         super().__init__()
@@ -279,6 +298,37 @@ class _TrackBlock(QFrame):
         for b in (self.spectrum_picture_button, self.spectrum_seen_button):
             spectrum.addWidget(b, 0, Qt.AlignTop)
         layout.addWidget(self.spectrum_frame)
+        # Hidden artifacts: what the stem sweep and the master check left, each with ▶ Listen.
+        self.artifacts_frame = QFrame()
+        arts = QVBoxLayout(self.artifacts_frame)
+        arts.setContentsMargins(4, 0, 4, 0)
+        arts.setSpacing(2)
+        self.artifacts_label = QLabel()
+        self.artifacts_label.setTextFormat(Qt.PlainText)  # stem names and sweep errors: never rich text
+        self.artifacts_label.setWordWrap(True)
+        arts.addWidget(self.artifacts_label)
+        self.artifact_rows, self.artifact_texts, self.artifact_buttons = [], [], []
+        for i in range(ARTIFACTS_PER_SONG):
+            row = QFrame()
+            h = QHBoxLayout(row)
+            h.setContentsMargins(0, 0, 0, 0)
+            text, button = QLabel(), QPushButton()
+            text.setTextFormat(Qt.PlainText)
+            text.setWordWrap(True)
+            button.clicked.connect(lambda _=False, n=i: page._excerpt_click(track['path'], n))
+            h.addWidget(text, 1)
+            h.addWidget(button, 0, Qt.AlignTop)
+            arts.addWidget(row)
+            self.artifact_rows.append(row)
+            self.artifact_texts.append(text)
+            self.artifact_buttons.append(button)
+        self.artifacts_extra = QLabel()
+        self.artifacts_extra.setTextFormat(Qt.PlainText)
+        self.artifacts_extra.setWordWrap(True)
+        self.artifacts_extra.setStyleSheet(f'color:{MUTED};font-size:11px')
+        arts.addWidget(self.artifacts_extra)
+        layout.addWidget(self.artifacts_frame)
+        self.artifact_lines: list[dict] = []
         self.picture_path = ''
         self.done_toggle = QPushButton()
         self.done_toggle.setCheckable(True)
@@ -409,6 +459,39 @@ class _TrackBlock(QFrame):
             b.setText(_t(lang, f'prefer_{key}'))
             b.setChecked(verdict == key)
 
+    def _update_artifacts(self, lang, shown, master_findings):
+        """The "Hidden artifacts" row, for songs made from stems, once the master's check is in."""
+        result = self.track.get('result') or {}
+        stems_song = self.track.get('kind') == 'stems' or isinstance(result.get('album_premaster'), dict)
+        visible = shown and stems_song
+        self.artifacts_frame.setVisible(visible)
+        view = hidden_artifacts(result, master_findings) if visible else None
+        self.artifact_lines = list((view or {}).get('lines') or [])
+        head = [_t(lang, 'artifacts_title')]
+        if view is not None and view['state'] == 'clean':
+            head.append(_t(lang, 'artifacts_clean', n=max(0, view['checked'] - 1)))
+        elif view is not None and view['state'] == 'not_checked':
+            head.append(_t(lang, 'artifacts_not_checked', reason=_pick(lang, view['reason'])))
+        self.artifacts_label.setText('\n'.join(head))
+        for i, (row, text, button) in enumerate(zip(self.artifact_rows, self.artifact_texts,
+                                                    self.artifact_buttons)):
+            line = self.artifact_lines[i] if i < len(self.artifact_lines) else None
+            row.setVisible(line is not None)
+            button.setVisible(line is not None)
+            text.setText(f'⚠ {line[lang]}' if line else '')
+            button.setText(_t(lang, 'listen'))
+        extra = []
+        if view is not None and view['more']:
+            extra.append(_t(lang, 'artifacts_more', n=view['more']))
+        fixed = (view or {}).get('fixed') or []
+        if fixed:
+            items = [_pick(lang, pair) for pair in fixed[:ARTIFACTS_PER_SONG]]
+            if len(fixed) > ARTIFACTS_PER_SONG:
+                items.append(_t(lang, 'artifacts_more', n=len(fixed) - ARTIFACTS_PER_SONG))
+            extra.append(_t(lang, 'artifacts_fixed', items='; '.join(items)))
+        self.artifacts_extra.setText('\n'.join(extra))
+        self.artifacts_extra.setVisible(bool(extra))
+
     def _update_release(self, lang, ready, report, better, view):
         sep = ' : ' if lang == 'fr' else ': '
         title = _t(lang, 'release_title')
@@ -435,6 +518,7 @@ class _TrackBlock(QFrame):
         self.spectrum_seen_button.setText(_t(lang, 'spectrum_got_it'))
         unseen = any(f.get('severity') == 'warn' for f in findings) and not view.get('seen')
         self.spectrum_seen_button.setVisible(unseen)
+        self._update_artifacts(lang, shown, findings)
         done = what_was_done(self.track.get('result') or {})
         self.done_label.setText('\n'.join('• ' + pair[1 if lang == 'en' else 0] for pair in done)
                                 or _t(lang, 'done_none'))
@@ -878,7 +962,8 @@ class LearningPage(QWidget):
             for button, source, text, tip in ((block.play_button, 'plain', 'play', 'play_tip'),
                                               (block.hear_button, 'song', 'hear', 'car_hear_tip'),
                                               (block.ref_button, 'reference', 'reference', 'car_ref_tip')):
-                playing_this = now == source and self._car_loaded and self._car_loaded[0] == block.track['path']
+                playing_this = (now == source and self._car_loaded and self._car_loaded[0] == block.track['path']
+                                and self._car_loaded[1] != 'excerpt')
                 label = _t(lang, text)
                 button.setText(('⏸' + label[1:]) if playing_this and label.startswith('▶') else label)
                 master = (block.track.get('result') or {}).get('file')
@@ -893,6 +978,9 @@ class LearningPage(QWidget):
                 label = _t(lang, text)
                 button.setText(('⏸' + label[1:]) if playing_this else label)
                 button.setEnabled(not busy)
+            for i, button in enumerate(block.artifact_buttons):
+                line = block.artifact_lines[i] if i < len(block.artifact_lines) else None
+                button.setEnabled(not busy and bool(line and line.get('path')))
 
     def _on_ref_changed(self, _index):
         self._ref_choice = self.ref_combo.currentData()
@@ -952,6 +1040,38 @@ class LearningPage(QWidget):
             return
         self._car_pending = key
         self._on_car_ready(track_path, source, pair, '')
+
+    def _excerpt_click(self, track_path, line_index):
+        """▶ Listen on a "Hidden artifacts" line: a 4 s excerpt around it, level-matched to Before/After."""
+        if self._closed or self._car_preparing:
+            return
+        block = self.blocks.get(track_path)
+        lines = block.artifact_lines if block is not None else []
+        line = lines[line_index] if 0 <= line_index < len(lines) else None
+        path = (line or {}).get('path')
+        if not path:
+            return
+        at_s = line.get('at_s')
+        at_s = 1.5 if at_s is None else float(at_s)   # "all along": the first 4 s
+        report = (block.track.get('result') or {}).get('album_premaster')
+        match = report.get('loudness_match') if isinstance(report, dict) else None
+        target = match.get('matched_lufs') if isinstance(match, dict) else None
+        target = float(target) if isinstance(target, (int, float)) and not isinstance(target, bool) else None
+        self._car_error = ''
+        try:
+            key = (track_path, 'excerpt', str(path), at_s, target, file_signature(path))
+        except OSError as exc:
+            self._car_error = str(exc)
+            self._update(library=False, emit=False)
+            return
+        if self._car_loaded == key and self._car_player is not None:
+            self._car_play('plain')
+            return
+        worker = ExcerptWorker(track_path, path, at_s, target, self.root / 'output' / 'learning_cache', self)
+        worker.done.connect(self._on_car_ready)  # bound method: runs on the GUI thread
+        self._car_worker, self._car_preparing, self._car_pending = worker, True, key
+        self._update(library=False, emit=False)
+        self._launch(worker)
 
     def _premaster_verdict(self, track_path, verdict):
         h = self.hashes.get(track_path)
