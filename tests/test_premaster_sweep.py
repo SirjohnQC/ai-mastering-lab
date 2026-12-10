@@ -332,3 +332,33 @@ def test_standin_high_cut_and_compress_make_no_clicks(tmp_path):
     assert {a['action'] for a in res['applied']} == {'high_cut', 'compress'}
     y, sr = sf.read(res['out'], always_2d=True)
     assert artifact_sweep.find_clicks(y, sr, {'click_max_findings': 1000}) == []
+
+
+def test_sweep_cut_drop_keeps_the_rule_cut_pass_1_kept(tmp_path, monkeypatch):
+    # Review fix 1: the judge drops the `cut` family as a whole. In the sweep pass that may
+    # only remove the sweep's own cut, never the rule low cut pass 1 already kept.
+    song = _make(tmp_path)
+    ultra = {'code': 'ultrasonic', 'severity': 'warn', 'freq_hz': None, 'times': [],
+             'prominence_db': -30.0, 'fr': 'x', 'en': 'x', 'suggestion': {'fr': 'x', 'en': 'x'}}
+
+    def fake_sweep(path, settings, *, others=None, vocal=False):
+        return {'findings': [dict(ultra)] if vocal else [], 'error': None}
+
+    def judge(before, after, fixes):
+        fams = list(dict.fromkeys(f['family'] for f in fixes))
+        if any(':sweep_high_cut:' in f['id'] for f in fixes):
+            return {'keep': [f for f in fams if f != 'cut'], 'notes': [],
+                    'drop': [{'family': 'cut', 'reason_en': 'cut did nothing', 'reason_fr': 'coupe inutile'}]}
+        return {'keep': fams, 'drop': [], 'notes': []}
+
+    monkeypatch.setattr(artifact_sweep, 'sweep_stem', fake_sweep)
+    monkeypatch.setattr(premaster, 'judge_stem', judge)
+    prepared, report = _run(song)
+    assert report['mode'] in ('full', 'safe_subset'), report.get('error')
+    lead = report['stems']['Lead Vocals']
+    ids = [a['id'] for a in lead['applied']]
+    assert 'Lead Vocals:low_cut:1' in ids
+    assert not any('sweep_high_cut' in i for i in ids)
+    assert [d['id'] for d in lead['dropped']] == ['Lead Vocals:sweep_high_cut:1']
+    left = [f for f in lead['artifacts']['left'] if f['code'] == 'ultrasonic']
+    assert left and left[0]['suggestion'] == {'fr': 'coupe inutile', 'en': 'cut did nothing'}

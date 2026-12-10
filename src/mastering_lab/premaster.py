@@ -449,6 +449,20 @@ def _drop_reason(n, finding, drops):
     return {'fr': hits[0].get('reason_fr'), 'en': hits[0].get('reason_en')}
 
 
+def _sweep_only(drop, sweep_fixes) -> list:
+    """The sweep pass may drop only the sweep's own fixes, never one pass 1 already kept. A
+    family-wide drop (cut, declick) becomes one entry per sweep fix of that family, by id."""
+    ids = {f['id'] for f in sweep_fixes}
+    out = []
+    for d in drop:
+        if d.get('id'):
+            if d['id'] in ids:
+                out.append(d)
+            continue
+        out += [{**d, 'id': f['id']} for f in sweep_fixes if f['family'] == d.get('family')]
+    return out
+
+
 def _left(n, findings, drops, fallback) -> list:
     """Source findings still in the final output, each with what to do about it."""
     out = []
@@ -580,7 +594,8 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
         for n in extras:
             _check_stop(stop)
             if _printed(results[n]):
-                judged[n] = _judge_print(results[n], measures[n], sources[n], index, spectrum)
+                v = _judge_print(results[n], measures[n], sources[n], index, spectrum)
+                judged[n] = {**v, 'drop': _sweep_only(v['drop'], extras[n])}
                 if judged[n]['drop']:
                     drops[n] = judged[n]['drop']
         if drops:
