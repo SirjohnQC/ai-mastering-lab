@@ -187,6 +187,7 @@ class MainWindow(QMainWindow):
         self.learning.openAlbum.connect(lambda: self.workspace.setCurrentWidget(self.album))
         self.learning.statusChanged.connect(self._learning_status_changed)
         self.learning.reproduceRequested.connect(self.album.request_reproduce)
+        self.learning.produceWithoutPremaster.connect(self.album.request_without_premaster)
         self.album.batchFinished.connect(self.learning.refresh)
         self.auto_studio.languageChanged.connect(self._language_changed)
         self.learning.refresh()  # constructor refresh ran before the signals were connected

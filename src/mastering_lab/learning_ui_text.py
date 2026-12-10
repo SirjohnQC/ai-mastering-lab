@@ -142,6 +142,7 @@ ACTIONS = {
     'check_again': ('Vérifier à nouveau', 'Check again'),
     'review_spectrum': ('Voir ↓', 'Show it ↓'),
     'hear_car': ('▶ Voir le résultat auto ↓', '▶ Show the car result ↓'),
+    'produce_no_premaster': ('Produire sans pré-master', 'Produce without pre-master'),
 }
 # Strings the main window shows about the LEARNING tab.
 DESKTOP = {

@@ -534,6 +534,7 @@ class _TrackBlock(QFrame):
 class LearningPage(QWidget):
     openAlbum = Signal()
     reproduceRequested = Signal(str)  # track path: produce this song again on the ALBUM tab
+    produceWithoutPremaster = Signal(str)  # track path: produce this song again without the AI pre-master
     statusChanged = Signal(object)  # {'tracks': {path: song_status(...)}, 'next_step': NextStep, 'summary': (fr, en)}
 
     def __init__(self, root: Path, parent=None, *, threaded: bool = True, report_fn=None):
@@ -1184,6 +1185,9 @@ class LearningPage(QWidget):
             self.scroll.ensureWidgetVisible(block.spectrum_frame)
         elif action == 'hear_car' and block:
             self.scroll.ensureWidgetVisible(block.car_frame)
+        elif action == 'produce_no_premaster' and track:
+            self.produceWithoutPremaster.emit(track)
+            self.openAlbum.emit()
 
     def _check_again(self, track_path):
         """Drop the failed release check of this song and run it again."""

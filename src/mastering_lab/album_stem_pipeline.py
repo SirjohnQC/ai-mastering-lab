@@ -235,13 +235,16 @@ def render_stem_prints(folder, mix_config, prepared, target_dir, selected_report
 
 def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
                        render_mix_fn=None, master_fn=None, ai_decider=None, selection_fn=None, reference_path=None, external_reference_wav=None, stem_saturation=None, de_sizzle=None, auto_cleanup=False,
-                       premaster: bool = False, premaster_fn=None, root=None) -> dict:
+                       premaster: bool = False, premaster_fn=None, root=None,
+                       premaster_off_for_song: bool = False) -> dict:
     """Render dry A/B/C, select with bounded Hermes and master chosen candidate.
 
     No originals / saved stem configuration are modified. Cancellation between
     candidates is checked; the underlying mixer is not block-cancellable yet.
     With `premaster`, the AI pre-master prints (premaster.run_premaster) become
     the stem inputs; the owner's saturation and de-sizzle apply on top of them.
+    `premaster_off_for_song` (album switch on, the owner turned it off for this song only)
+    is kept in the report so the UI points at the song, not at the album switch.
     """
     from .stem_mixer import config_template, render_mix
     from .auto_mix_candidates import VARIANTS
@@ -268,7 +271,8 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
     target_dir = output_dir / 'premixes' / (folder.name + '-' + hashlib.sha256(str(folder).encode()).hexdigest()[:10])
     target_dir.mkdir(parents=True, exist_ok=True)
     premaster_prepared = {}
-    premaster_report = {'enabled': False}
+    premaster_report = ({'enabled': False, 'off_for_song': True} if premaster_off_for_song and not premaster
+                        else {'enabled': False})
     if premaster:
         if premaster_fn is None:
             from .premaster import run_premaster as premaster_fn

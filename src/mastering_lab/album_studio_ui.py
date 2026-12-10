@@ -61,9 +61,13 @@ class AlbumBatchWorker(QThread):
     def cancel(self):
         self.stop_event.set()
 
+    def _premaster_for(self, row):
+        """The album switch, unless the owner turned the pre-master off for this song."""
+        return self.premaster and not row.get('premaster_off')
+
     def _premaster_signature(self, row):
         """Signature of the pre-master this row would get now; None (no reuse) on any error."""
-        if not self.premaster or row.get('kind') != 'stems':
+        if not self._premaster_for(row) or row.get('kind') != 'stems':
             return None
         try:
             from . import premaster
@@ -88,9 +92,10 @@ class AlbumBatchWorker(QThread):
         for idx, row in self.entries:
             if self.stop_event.is_set():
                 break
+            use = self._premaster_for(row)
             if can_reuse_master(row, external_reference_wav=self.external_reference_wav,
                                 corrective_eq=self.eq_plugin is not None,
-                                auto_cleanup=self.auto_cleanup, premaster=self.premaster,
+                                auto_cleanup=self.auto_cleanup, premaster=use,
                                 premaster_signature=self._premaster_signature(row)):
                 self.item.emit(idx, 'qc_pass', row.get('result'), '')
             elif (row['kind'] == 'stems' and not Path(row['path']).is_dir()) or (row['kind'] == 'stereo' and not Path(row['path']).is_file()):
@@ -104,7 +109,8 @@ class AlbumBatchWorker(QThread):
                             external_reference_wav=self.external_reference_wav,
                             stem_saturation=row.get('stem_saturation'),
                             de_sizzle=row.get('stem_de_sizzle'), master_fn=master,
-                            auto_cleanup=self.auto_cleanup, premaster=self.premaster,
+                            auto_cleanup=self.auto_cleanup, premaster=use,
+                            premaster_off_for_song=self.premaster and bool(row.get('premaster_off')),
                             root=self.root)
                     else:
                         result = master_album_stereo(row['path'], self.target, master=master,
@@ -1463,6 +1469,29 @@ class AlbumStudioPage(QWidget):
         if not self._busy():
             self._run()
 
+    def request_without_premaster(self, track_path):
+        """LEARNING "Produce without pre-master": this song only, now if idle, else with the next batch."""
+        row = self._album_track_for_path(track_path)
+        if row is None:
+            return
+        row['premaster_off'] = True
+        row['force_reproduce'] = True
+        self._save()
+        if not self._busy():
+            self._run()
+        else:
+            self._refresh()
+
+    def premaster_back_on(self, track_path):
+        """Undo "Produce without pre-master". Not run here: the card's next step says produce again."""
+        row = self._album_track_for_path(track_path)
+        if row is None:
+            return
+        row.pop('premaster_off', None)
+        row['force_reproduce'] = True
+        self._save()
+        self._refresh()
+
     @staticmethod
     def _album_text(french, english):
         return english if get_language() == 'en' else french
@@ -1512,6 +1541,13 @@ class AlbumStudioPage(QWidget):
             return None
         report = result.get('album_premaster')
         enabled = isinstance(report, dict) and bool(report.get('enabled'))
+        if self.premaster.isChecked() and track.get('premaster_off'):
+            if enabled:     # "Produce without pre-master" asked, not produced yet
+                return (self._album_text('Ce master a le pré-master IA ; il est maintenant désactivé pour cette chanson',
+                                         'This master has the AI pre-master; it is now off for this song'),
+                        self._album_text('Prochaine étape : produisez à nouveau pour masteriser sans le pré-master IA.',
+                                         'Next: produce again to master without the AI pre-master.'))
+            return None
         if not self.premaster.isChecked():
             if enabled:
                 return (self._album_text('Ce master a le pré-master IA ; le bouton est maintenant désactivé',
@@ -1537,9 +1573,10 @@ class AlbumStudioPage(QWidget):
         if stale:
             return stale
         report = result.get('album_premaster')
-        if not isinstance(report, dict) or not report.get('enabled'):
+        off_for_song = bool(track.get('premaster_off') and self.premaster.isChecked()
+                            and track.get('kind') == 'stems' and result.get('file'))
+        if not off_for_song and (not isinstance(report, dict) or not report.get('enabled')):
             return '', ''
-        mode = report.get('mode')
         # One next step per song: a QC or LEARNING problem wins over the pre-master's own.
         verified = track.get('status') == 'qc_pass'
         if track.get('status') == 'needs_review':
@@ -1548,6 +1585,12 @@ class AlbumStudioPage(QWidget):
         verified = verified and Path(result.get('file') or '.').is_file()
         urgent = getattr(self, '_learning_tracks', {}).get(track.get('path')) in self.PREMASTER_URGENT
         free = verified and not urgent and not track.get('error')
+        if off_for_song:    # produced without it, as the owner asked ("Turn it back on" undoes it)
+            return (self._album_text('Pré-master désactivé pour cette chanson (tu as préféré Avant)',
+                                     'Pre-master off for this song (you preferred Before)'),
+                    self._album_text('Prochaine étape : vérifiez-la dans LEARNING, puis Vérifier et exporter.',
+                                     'Next: check it in LEARNING, then Check & export.') if free else '')
+        mode = report.get('mode')
         read_why = self._album_text(
             'Prochaine étape : lisez pourquoi dans LEARNING (Ce qui a été fait), puis Vérifier et exporter.',
             'Next: read why in LEARNING (What was done), then Check & export.')
@@ -2188,6 +2231,16 @@ class AlbumStudioPage(QWidget):
                 premaster_line.setWordWrap(True)
                 premaster_line.setAttribute(Qt.WA_TransparentForMouseEvents, True)
                 info.addWidget(premaster_line)
+            if track['kind'] == 'stems' and track.get('premaster_off') and self.premaster.isChecked():
+                back_on = QPushButton(self._album_text('Le réactiver', 'Turn it back on'))
+                back_on.setObjectName('premasterBackOn')
+                back_on.setToolTip(self._album_text(
+                    'Remet le pré-master IA pour cette chanson ; produisez-la ensuite à nouveau.',
+                    'Puts the AI pre-master back for this song; then produce it again.'))
+                back_on.setStyleSheet('font-size:11px;padding:2px 8px')
+                back_on.setEnabled(not self._busy())
+                back_on.clicked.connect(lambda _=False, source=path: self.premaster_back_on(source))
+                info.addWidget(back_on, 0, Qt.AlignLeft)
             line.addLayout(info, 1)
 
             ab_track_button = QPushButton('A/B')

@@ -379,6 +379,16 @@ def next_step(library: dict, project: dict, state: dict, *,
                      f'“{t["title"]}” is not there yet: {why_en} {later_en}',
                      'hear_car' if car_failed else 'go_album', t['path'])
 
+    for n, t in enumerate(tracks, 1):
+        if t.get('premaster_off'):
+            continue
+        record = premaster_record(state, t['path'], hashes[t['path']])
+        if record and record.get('enabled') and record.get('owner_verdict') == 'before':
+            return _step('premaster_worse',
+                         f'Chanson {n} : le pré-master te semblait moins bon. Produis cette chanson sans lui.',
+                         f'Song {n}: the pre-master sounded worse to you. Produce this song without it.',
+                         'produce_no_premaster', t['path'])
+
     if report_key is not None:
         step = _release_step(tracks, state, hashes, report_key, release)
         if step:

@@ -413,6 +413,10 @@ _STRENGTH = {'block': 3, 'warn': 2, 'note': 1}
 _PRODUCE_AGAIN = ('produis à nouveau pour vérifier les stems', 'produce again to check the stems')
 _PREMASTER_OFF = ('le pré-master IA est désactivé pour cet album : active-le dans ALBUM, puis produis à nouveau',
                   'the AI pre-master is off for this album: turn it on in ALBUM, then produce again')
+_PREMASTER_OFF_SONG = ('pré-master désactivé pour cette chanson (tu as préféré Avant) : '
+                       'réactive-le dans ALBUM pour vérifier les stems',
+                       'pre-master off for this song (you preferred Before): '
+                       'turn it back on in ALBUM to check the stems')
 _GROUP = {'not_checked': 0, 'stem': 1, 'master': 2}     # error lines, then stems, then the master
 
 
@@ -539,7 +543,8 @@ def hidden_artifacts(result: dict, master_findings: list[dict] | None) -> dict:
     more += max(0, len(candidates) - ARTIFACTS_PER_SONG)
     checked = swept + (1 if master_findings is not None else 0)
     if not checked_report:
-        state, reason = 'not_checked', (_PRODUCE_AGAIN if rep.get('enabled') else _PREMASTER_OFF)
+        state, reason = 'not_checked', (_PRODUCE_AGAIN if rep.get('enabled')
+                                        else _PREMASTER_OFF_SONG if rep.get('off_for_song') else _PREMASTER_OFF)
     elif lines:
         state, reason = 'left', None
     elif master_findings is None:
