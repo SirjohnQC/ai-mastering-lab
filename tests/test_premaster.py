@@ -515,6 +515,45 @@ def test_signature_covers_the_judge_version(song, monkeypatch):
     assert signature_for(song['folder'], song['root']) != base
 
 
+def test_signature_covers_render_version_host_and_settings(song, monkeypatch):
+    # Final review M5: a render change, a rebuilt host or new judge settings mean a new pre-master.
+    import os
+    from mastering_lab import premaster_render
+    from mastering_lab.learning_simulate import settings_path
+    from mastering_lab.plugin_calibration import _default_host
+    root = song['root']
+    base = signature_for(song['folder'], root)
+    monkeypatch.setattr(premaster_render, 'RENDER_VERSION', 'render-test')
+    assert signature_for(song['folder'], root) != base
+    monkeypatch.undo()
+    assert signature_for(song['folder'], root) == base
+    host = Path(_default_host(root))
+    host.parent.mkdir(parents=True, exist_ok=True)
+    host.write_bytes(b'host v1')
+    with_host = signature_for(song['folder'], root)
+    assert with_host != base
+    host.write_bytes(b'host v2 rebuilt')
+    os.utime(host, (1, 1))
+    assert signature_for(song['folder'], root) != with_host
+    before = signature_for(song['folder'], root)
+    path = settings_path(root)
+    existed = path.exists()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"margins": {"mono_max_vocal_drop_db": 2.5}}', encoding='utf-8')
+    assert signature_for(song['folder'], root) != before
+    if not existed:
+        path.unlink()
+
+
+def test_signature_never_creates_the_settings_file(song):
+    from mastering_lab.learning_simulate import settings_path
+    path = settings_path(song['root'])
+    if path.exists():
+        path.unlink()
+    signature_for(song['folder'], song['root'])
+    assert not path.exists()
+
+
 # ---- R28: the whole result is cached by signature ------------------------------------
 def _no_work(monkeypatch):
     def boom(*a, **k):

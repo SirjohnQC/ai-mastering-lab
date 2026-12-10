@@ -41,13 +41,38 @@ def _stem_sources(folder) -> str:
         return 'none'
 
 
+def _host_identity(root):
+    """The plugin host exe as path, size and mtime: a rebuilt host means a new pre-master (M5)."""
+    from .plugin_calibration import _default_host
+    try:
+        path = Path(_default_host(root))
+        st = path.stat()
+        return [str(path).casefold(), st.st_size, st.st_mtime_ns]
+    except (OSError, ValueError):
+        return 'missing'
+
+
+def _settings_identity(root):
+    """Hash of the effective learning settings (the mix judge's margins). Read only: a missing
+    file means the defaults, so the file the first run writes keeps the same identity."""
+    from .learning_simulate import DEFAULT_SETTINGS, settings_path
+    settings = DEFAULT_SETTINGS
+    if settings_path(root).exists():
+        settings = _load_settings(root)
+    raw = json.dumps(settings, sort_keys=True, ensure_ascii=False, default=str).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
 def _signature(folder, root, hermes) -> str:
     from .plugin_calibration import status_for
     cal = {}
     for name in CALIBRATED_PLUGINS:
         e = status_for(root, name)
         cal[name] = None if e is None else {k: e.get(k) for k in ('identity', 'version', 'status')}
+    from . import premaster_render
     ident = {'rules': RULES_VERSION, 'judge': JUDGE_VERSION, 'calibration': cal,
+             'render': premaster_render.RENDER_VERSION, 'host': _host_identity(root),
+             'settings': _settings_identity(root),
              'stems': _stem_sources(folder), 'hermes': bool(hermes)}
     raw = json.dumps(ident, sort_keys=True, ensure_ascii=False, default=str).encode('utf-8')
     return hashlib.sha256(raw).hexdigest()[:16]
