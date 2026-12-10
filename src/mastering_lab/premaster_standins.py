@@ -104,3 +104,29 @@ def level(x, gain_db=None, mute=False):
     if mute: return np.zeros_like(x)
     if gain_db is None: return x.copy()
     return x * 10 ** (gain_db / 20)
+
+
+def declick(x, rate, spans_s, pad_ms=1.0, max_ms=3.0):
+    """Replace each click span (plus pad_ms each side) with a cubic through 4 ms of samples on
+    each side, per channel. Spans longer than max_ms are left alone. Returns a new array."""
+    from scipy.interpolate import CubicSpline
+    y = np.array(x, dtype='float64', copy=True)
+    if y.ndim != 2 or len(y) == 0:
+        return y
+    n = len(y)
+    pad = int(round(pad_ms * rate / 1000))
+    ctx = max(2, int(round(4 * rate / 1000)))
+    for a, b in spans_s or []:
+        if (float(b) - float(a)) * 1000 > max_ms + 1e-9:
+            continue
+        i0 = max(int(round(float(a) * rate)) - pad, 0)
+        i1 = min(int(round(float(b) * rate)) + pad + 1, n)        # exclusive
+        left = np.arange(max(i0 - ctx, 0), i0)
+        right = np.arange(i1, min(i1 + ctx, n))
+        if i1 <= i0 or len(left) + len(right) < 4:
+            continue
+        idx = np.r_[left, right]
+        gap = np.arange(i0, i1)
+        for c in range(y.shape[1]):
+            y[gap, c] = CubicSpline(idx, x[idx, c])(gap)
+    return y

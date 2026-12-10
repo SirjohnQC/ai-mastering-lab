@@ -110,7 +110,7 @@ def test_stem_thresholds_record_the_notch_rule():
     assert '1/24 octave' in t['notch_measure'] and 'static and dynamic' in t['notch_need_db']
     assert t['low_cut_below_share'] == 0.7 and t['new_resonance_rise_db'] == 3.0
     assert t['ring_span_octaves'] == 0.5
-    assert t['judge_version'] == 'judge-v5'
+    assert t['judge_version'] == 'judge-v6'
 
 
 # ---- cut: energy below the low cut must fall >= 3 dB -----------------------------
@@ -450,9 +450,9 @@ def test_harm_ring_still_blames_a_spanning_bell_as_a_family():
     assert [d.get('id') for d in res['drop'] if d['family'] == 'tone'] == [None]
 
 
-def test_judge_version_is_v5():
+def test_judge_version_is_v6():
     from mastering_lab.premaster_judge import JUDGE_VERSION
-    assert JUDGE_VERSION == 'judge-v5'
+    assert JUDGE_VERSION == 'judge-v6'
 
 
 def test_mix_reasons_come_in_french_too():

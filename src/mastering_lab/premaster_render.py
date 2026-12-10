@@ -34,12 +34,13 @@ from .plugin_calibration import _INVENTORY, _default_host, _load, _resolve_path
 from .premaster_measure import band_threshold_db
 from .premaster_rules import RULES_VERSION, apply_strength
 
-RENDER_VERSION = 'premaster-render-v1'
-CHAIN_ORDER = ('level', 'cut', 'notch', 'deharsh', 'tone', 'expand', 'compress', 'saturation', 'width')
+RENDER_VERSION = 'premaster-render-v2'
+CHAIN_ORDER = ('declick', 'level', 'cut', 'notch', 'deharsh', 'tone', 'expand', 'compress', 'saturation', 'width')
 EQ_FAMILIES = ('cut', 'notch', 'deharsh', 'tone')
 FAMILY = {'level': 'level', 'low_cut': 'cut', 'high_cut': 'cut', 'notch': 'notch',
           'notch_dynamic': 'notch', 'deharsh_dynamic': 'deharsh', 'bell': 'tone', 'high_shelf': 'tone',
-          'expand': 'expand', 'compress': 'compress', 'saturation': 'saturation', 'width': 'width'}
+          'expand': 'expand', 'compress': 'compress', 'saturation': 'saturation', 'width': 'width',
+          'declick': 'declick'}
 
 PRO_Q, SATURN, PRO_C, PRO_G, PRO_DS = ('FabFilter Pro-Q 4', 'FabFilter Saturn 2', 'FabFilter Pro-C 3',
                                        'FabFilter Pro-G', 'FabFilter Pro-DS')
@@ -278,6 +279,11 @@ def _width_standin(y, sr, fixes):
     return st.width(y, sr, float(fixes[0]['params']['blend']))
 
 
+def _declick_standin(y, sr, fixes):
+    spans = [s for f in fixes for s in f['params']['spans_s']]
+    return st.declick(y, sr, spans)
+
+
 def _level_standin(y, sr, fixes):
     p = fixes[0]['params']
     return st.level(y, gain_db=p.get('gain_db'), mute=bool(p.get('mute')))
@@ -317,6 +323,7 @@ def _validate_eq(f, cal):
 
 # slot kind -> (label plugin, real plugin or None, real fn, stand-in fn, standin_for)
 _SLOTS = {
+    'declick': ('none', None, None, _declick_standin, None),
     'level': (GAIN, None, None, _level_standin, None),
     'eq': (PRO_Q, PRO_Q, _proq_real, _eq_slot_standin, PRO_Q),
     'deess': (PRO_DS, PRO_DS, _recipe_real(cr.PRODS_RECIPE), _eq_slot_standin, PRO_DS),
@@ -328,7 +335,7 @@ _SLOTS = {
 
 
 def _plan_slots(fixes, cal):
-    """Chain order: level, Pro-Q 4 (cut, notch, de-harsh, tone), Pro-DS, expand, compress,
+    """Chain order: declick, level, Pro-Q 4 (cut, notch, de-harsh, tone), Pro-DS, expand, compress,
     saturation, width. All EQ bands of a stem share one Pro-Q 4 instance."""
     by_family = {fam: [f for f in fixes if FAMILY[f['action']] == fam] for fam in CHAIN_ORDER}
     def to_prods(f):
@@ -338,7 +345,8 @@ def _plan_slots(fixes, cal):
             return False
     deess = [f for f in by_family['deharsh'] if prods_matched(cal) and to_prods(f)]
     eq = [f for fam in EQ_FAMILIES for f in by_family[fam] if not any(f is d for d in deess)]
-    slots = [('level', [f]) for f in by_family['level']]
+    slots = [('declick', [f]) for f in by_family['declick']]
+    slots += [('level', [f]) for f in by_family['level']]
     if eq:
         slots.append(('eq', eq))
     slots += [('deess', [f]) for f in deess]

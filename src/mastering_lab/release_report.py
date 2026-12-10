@@ -120,7 +120,8 @@ def _pct(v) -> str:
 
 _SAT_STYLE_FR = {'tape': 'bande', 'tube': 'lampes', 'softclip': 'écrêtage doux'}
 _FAMILY_FR = {'level': 'niveau', 'cut': 'coupe', 'notch': 'creux', 'deharsh': 'adoucissement',
-              'tone': 'tonalité', 'dynamics': 'dynamique', 'saturation': 'saturation', 'width': 'largeur'}
+              'tone': 'tonalité', 'dynamics': 'dynamique', 'saturation': 'saturation', 'width': 'largeur',
+              'declick': 'clics'}
 
 
 def _plain_move(action, params) -> tuple[str, str]:
@@ -163,6 +164,10 @@ def _plain_move(action, params) -> tuple[str, str]:
             return (f'saturation {_SAT_STYLE_FR.get(style, style)} {_pct(p["mix"])}'
                     + (' (bas seulement)' if low else ''),
                     f'{style} saturation {_pct(p["mix"])}' + (' (low band only)' if low else ''))
+        if action == 'declick':
+            n = len(p['spans_s'])
+            return (f'enlève {n} clic' + ('s' if n > 1 else ''),
+                    f'removes {n} click' + ('s' if n > 1 else ''))
         if action == 'width':
             return f'largeur +{_pct(p["blend"])}', f'width +{_pct(p["blend"])}'
     except (KeyError, TypeError, ValueError):

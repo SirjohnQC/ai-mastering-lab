@@ -13,7 +13,7 @@ from scipy import signal
 from .premaster_measure import CENTRES
 
 # ---- thresholds (recorded in the report) ----------------------------------------
-JUDGE_VERSION = 'judge-v5'       # R25-R28, R33, R34: notches judged one at a time
+JUDGE_VERSION = 'judge-v6'       # R25-R28, R33, R34: notches judged one at a time
 NOTCH_MIN_FALL_DB = 1.0          # R33: the ring's level at the notch centre (vs broadband) must
                                  # fall this much, static or dynamic (replaces R16/R26 shares)
 LOW_CUT_MIN_FALL_DB = 3.0        # energy below LOW_CUT_BELOW x the cutoff must fall this much
@@ -26,6 +26,8 @@ NEW_RESONANCE_RISE_DB = 3.0      # ... if at least this much more prominent than
 RING_SPAN_OCT = 0.5              # a new ring is blamed on EQ moves centred within +-this octave (R25)
 RING_TOLERANCE = 0.03            # rings within 3 % (or 6 Hz) are the same ring
 WIDTH_MIN_HZ = 250.0
+DECLICK_MAX_RMS_CHANGE_DB = 0.1   # a de-click must not move the stem's level
+DECLICK_SPAN_SLACK_S = 0.005       # a click this close to a span still counts as there
 WIDTH_MAX_MONO_LOSS_DB = 1.0
 REAL_BAND_REL_DB = -30.0        # as premaster_measure: bands below this (vs the loudest) hold nothing real
 SILENT_MIX_DB = -120.0           # a mix peaking below this is silence
@@ -33,8 +35,9 @@ PEAK_RISE_DB = 3.0               # whole mix: after peak above before peak + thi
 
 FAMILY = {'level': 'level', 'low_cut': 'cut', 'high_cut': 'cut', 'notch': 'notch',
           'notch_dynamic': 'notch', 'deharsh_dynamic': 'deharsh', 'bell': 'tone', 'high_shelf': 'tone',
-          'expand': 'dynamics', 'compress': 'dynamics', 'saturation': 'saturation', 'width': 'width'}
-CORRECTIVE = ('notch', 'cut')
+          'expand': 'dynamics', 'compress': 'dynamics', 'saturation': 'saturation', 'width': 'width',
+          'declick': 'declick'}
+CORRECTIVE = ('notch', 'cut', 'declick')
 # R25: moves centred on a frequency (cuts and shelves have no centre; cuts are judged by their job)
 CENTRED_EQ_ACTIONS = ('bell', 'notch', 'notch_dynamic', 'deharsh_dynamic')
 CLARITY_SYSTEMS = ('car', 'phone', 'earbuds')
@@ -176,6 +179,20 @@ def _check_width(before, after):
     return None
 
 
+def _check_declick(before, after, fix):
+    """Kept only when no click remains over its spans and the level did not move."""
+    spans = fix['params']['spans_s']
+    for c in after.get('clicks') or []:
+        for a, b in c.get('times') or []:
+            if any(a <= e + DECLICK_SPAN_SLACK_S and b >= s - DECLICK_SPAN_SLACK_S for s, e in spans):
+                return ('The click is still there.', 'Le clic est toujours là.')
+    drift = abs(float(after['rms_dbfs']) - float(before['rms_dbfs']))
+    if drift >= DECLICK_MAX_RMS_CHANGE_DB:
+        return (f'The de-click changed the level ({drift:.2f} dB).',
+                f'Le déclic a changé le niveau ({drift:.2f} dB).')
+    return None
+
+
 def _notch_key(f):
     return f.get('id') or f"notch@{float(f['params']['hz']):g}"
 
@@ -205,6 +222,8 @@ def judge_stem(before: dict, after: dict, fixes: list) -> dict:
                 why = _check_notch(before, after, f)
             elif fam == 'cut':
                 why = _check_cut(before, after, f)
+            elif fam == 'declick':
+                why = _check_declick(before, after, f)
             else:
                 why = None
         except (KeyError, TypeError, ValueError):
@@ -372,4 +391,5 @@ def stem_thresholds() -> dict:
             'clip_dbfs': CLIP_DBFS, 'new_resonance_db': NEW_RESONANCE_DB,
             'new_resonance_rise_db': NEW_RESONANCE_RISE_DB, 'ring_span_octaves': RING_SPAN_OCT,
             'judge_version': JUDGE_VERSION,
-            'width_max_mono_loss_db': WIDTH_MAX_MONO_LOSS_DB, 'width_min_hz': WIDTH_MIN_HZ}
+            'width_max_mono_loss_db': WIDTH_MAX_MONO_LOSS_DB, 'width_min_hz': WIDTH_MIN_HZ,
+            'declick_max_rms_change_db': DECLICK_MAX_RMS_CHANGE_DB}
