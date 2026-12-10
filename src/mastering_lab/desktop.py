@@ -234,6 +234,11 @@ class MainWindow(QMainWindow):
         self._plugin_statuses=statuses or {}
         self._show_plugin_status()
         self.statusBar().showMessage(self.plugin_check_status.toolTip(), 30000)
+        # A new check result can make a song's pre-master out of date: redraw the ALBUM cards (I5).
+        album=getattr(self,'album',None)
+        if album is not None:
+            try:album._refresh()
+            except Exception:pass
 
     def _show_plugin_status(self):
         # Short permanent label (never clipped); the full message with the next step is the tooltip.

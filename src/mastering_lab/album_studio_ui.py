@@ -1496,9 +1496,46 @@ class AlbumStudioPage(QWidget):
     # LEARNING verdicts more urgent than listening to the pre-master Before/After.
     PREMASTER_URGENT = ('not_yet', 'reproduce', 'release_blocked', 'print_failed', 'no_stems')
 
+    def _premaster_signature(self, path):
+        """Signature of the pre-master a stems song would get now; None when unknown."""
+        try:
+            from . import premaster
+            return premaster.signature_for(path, self.root, hermes=True)
+        except Exception:
+            return None
+
+    def _premaster_stale(self, track):
+        """(summary, next) when this produced stems master no longer matches the pre-master it
+        would get now (plugin update, check-again result, v0.31 master, switch flipped); else None."""
+        result = track.get('result') or {}
+        if track.get('kind') != 'stems' or not result.get('file'):
+            return None
+        report = result.get('album_premaster')
+        enabled = isinstance(report, dict) and bool(report.get('enabled'))
+        if not self.premaster.isChecked():
+            if enabled:
+                return (self._album_text('Ce master a le pré-master IA ; le bouton est maintenant désactivé',
+                                         'This master has the AI pre-master; the switch is now off'),
+                        self._album_text('Prochaine étape : produisez à nouveau pour masteriser sans le pré-master IA.',
+                                         'Next: produce again to master without the AI pre-master.'))
+            return None
+        if enabled and (report.get('mode') == 'cancelled' or report.get('error')):
+            return None     # its own line already says "produce again"
+        if enabled:
+            now = self._premaster_signature(track.get('path'))
+            if now is None or result.get('album_premaster_signature') == now:
+                return None
+        return (self._album_text('Pré-master périmé (plugins ou règles changés)',
+                                 'Pre-master out of date (plugins or rules changed)'),
+                self._album_text('Prochaine étape : produisez à nouveau pour appliquer le pré-master IA.',
+                                 'Next: produce again to apply the AI pre-master.'))
+
     def _premaster_card_text(self, track, release=None):
         """(summary, next step) for a song whose result has an AI pre-master report; '' when none."""
         result = track.get('result') or {}
+        stale = self._premaster_stale(track)
+        if stale:
+            return stale
         report = result.get('album_premaster')
         if not isinstance(report, dict) or not report.get('enabled'):
             return '', ''

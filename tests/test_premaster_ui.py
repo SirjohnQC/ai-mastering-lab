@@ -84,6 +84,8 @@ def album(qapp, tmp_path, monkeypatch):
     for sub in ('settings', 'sound/output'):
         (tmp_path / sub).mkdir(parents=True, exist_ok=True)
     p = album_studio_ui.AlbumStudioPage(tmp_path)
+    # The pre-master these songs would get now: the sample reports' signature (I5).
+    monkeypatch.setattr(p, '_premaster_signature', lambda path: 'sig')
     yield p
     p.close()
 
@@ -269,7 +271,8 @@ def _produced(tmp_path, report, status='qc_pass'):
     master = tmp_path / 'm.wav'
     master.write_bytes(b'x')
     return {'path': str(tmp_path / 'song'), 'title': 'S', 'kind': 'stems', 'status': status, 'error': None,
-            'result': {'status': status, 'file': str(master), 'album_premaster': report}}
+            'result': {'status': status, 'file': str(master), 'album_premaster': report,
+                       'album_premaster_signature': (report or {}).get('signature')}}
 
 
 def test_song_card_premaster_summary_and_next_step(album, tmp_path):
@@ -304,7 +307,8 @@ def test_song_card_premaster_modes(album, tmp_path, monkeypatch):
     assert album._premaster_card_text(_produced(tmp_path, off)) == (
         'Pre-master could not run · song produced without it',
         'Next: produce again to retry the AI pre-master.')
-    assert album._premaster_card_text(_produced(tmp_path, {'enabled': False})) == ('', '')
+    # Produced without it while the switch is on: out of date (I5), see the stale tests below.
+    assert 'out of date' in album._premaster_card_text(_produced(tmp_path, {'enabled': False}))[0]
     monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'fr')
     fr = album._premaster_card_text(_produced(tmp_path, hermes))[0]
     assert fr == 'Pré-master : 2 corrections sur 1 stem · Hermes a décidé · 1 substitut'
@@ -357,7 +361,7 @@ def test_close_never_destroys_a_running_album_worker(album, monkeypatch):
 
 # ---- final review I4: the whole-mix judge's verdict is shown, never "off" while on -------------
 def _rejected():
-    return {'enabled': True, 'mode': 'none', 'hermes': {}, 'stems': {},
+    return {'enabled': True, 'mode': 'none', 'hermes': {}, 'stems': {}, 'signature': 'sig',
             'mix_judge': {'full': {'ok': False, 'reasons': ['car: vocal clarity fell 4.0 dB (limit 3 dB)'],
                                    'reasons_fr': ['auto : la clarté de la voix a baissé de 4.0 dB (limite 3 dB)']},
                           'safe_subset': {'ok': False, 'reasons': ['peak rose 3.5 dB (limit 3 dB)'],
@@ -430,3 +434,43 @@ def test_song_card_mix_judge_verdicts_with_next_step(album, tmp_path, monkeypatc
     summary, nxt = album._premaster_card_text(_produced(tmp_path, _rejected()))
     assert summary == 'Pré-master non gardé (vérification du mix entier) · chanson produite sans lui'
     assert nxt == 'Prochaine étape : lisez pourquoi dans LEARNING (Ce qui a été fait), puis Vérifier et exporter.'
+
+
+# ---- final review I5: a stale pre-master shows on the ALBUM card with "produce again" ------------
+def test_song_card_shows_a_stale_premaster(album, tmp_path, monkeypatch):
+    from mastering_lab import album_studio_ui
+    assert album.premaster.isChecked()
+    fresh = _produced(tmp_path, sample_report())
+    assert 'out of date' not in album._premaster_card_text(fresh)[0]
+    # Plugin update or a "check again" result changes the signature of what it would do now.
+    monkeypatch.setattr(album, '_premaster_signature', lambda path: 'other')
+    stale = ('Pre-master out of date (plugins or rules changed)',
+             'Next: produce again to apply the AI pre-master.')
+    assert album._premaster_card_text(fresh) == stale
+    # A v0.31 master (no pre-master report at all) with the switch on.
+    old = _produced(tmp_path, None)
+    old['result'].pop('album_premaster')
+    assert album._premaster_card_text(old) == stale
+    # Produced with the switch off, switch now on.
+    assert album._premaster_card_text(_produced(tmp_path, {'enabled': False})) == stale
+    monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'fr')
+    assert album._premaster_card_text(old) == (
+        'Pré-master périmé (plugins ou règles changés)',
+        'Prochaine étape : produisez à nouveau pour appliquer le pré-master IA.')
+
+
+def test_song_card_premaster_on_a_master_while_switch_is_off(album, tmp_path):
+    album.premaster.setChecked(False)
+    assert album._premaster_card_text(_produced(tmp_path, sample_report())) == (
+        'This master has the AI pre-master; the switch is now off',
+        'Next: produce again to master without the AI pre-master.')
+    assert album._premaster_card_text(_produced(tmp_path, {'enabled': False})) == ('', '')
+
+
+def test_unproduced_or_stereo_song_is_never_stale(album, tmp_path, monkeypatch):
+    monkeypatch.setattr(album, '_premaster_signature', lambda path: 'other')
+    assert album._premaster_card_text({'path': 'x', 'kind': 'stems', 'status': 'pending', 'result': None}) == ('', '')
+    stereo = _produced(tmp_path, None)
+    stereo['kind'] = 'stereo'
+    stereo['result'].pop('album_premaster')
+    assert album._premaster_card_text(stereo) == ('', '')

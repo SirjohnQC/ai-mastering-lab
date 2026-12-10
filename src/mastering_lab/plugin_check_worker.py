@@ -54,8 +54,8 @@ def status_text(statuses: dict, lang=None, running: tuple | None = None) -> tupl
     n = len(statuses)
     bad = _problems(statuses)
     if not bad:
-        return (f'{n} plugins prêts pour le pré-master IA.',
-                f'{n} plugins ready for the AI pre-master.')
+        return (f'{_n_fr(n)} pour le pré-master IA.',
+                f'{_n_en(n)} ready for the AI pre-master.')
     name, kind, reason = bad[0]
     if kind == 'failed':
         return (f'La vérification des plugins a échoué : {reason}. Plugins → {MENU_FR}.',
@@ -68,8 +68,8 @@ def status_text(statuses: dict, lang=None, running: tuple | None = None) -> tupl
     ok = n - len(bad)
     more_fr = f' (+{len(bad) - 1} autre(s))' if len(bad) > 1 else ''
     more_en = f' (+{len(bad) - 1} more)' if len(bad) > 1 else ''
-    head_fr = f'{ok} sur {n} plugins prêts ; le pré-master IA utilise un substitut pour les autres. '
-    head_en = f'{ok} of {n} plugins ready; the AI pre-master uses a stand-in for the rest. '
+    head_fr = f"{ok} sur {_n_fr(n, ok)} ; le pré-master IA utilise un substitut pour les autres. "
+    head_en = f'{ok} of {_n_en(n)} ready; the AI pre-master uses a stand-in for the rest. '
     if kind == 'missing':
         return (head_fr + f'{name} est introuvable{more_fr}. Installez-le ou vérifiez son chemin, '
                 f'puis Plugins → {MENU_FR}.',
@@ -81,6 +81,16 @@ def status_text(statuses: dict, lang=None, running: tuple | None = None) -> tupl
             f'Open it once in your DAW, then Plugins → {MENU_EN}.')
 
 
+def _n_en(n) -> str:
+    return f"{n} plugin{'s' if n != 1 else ''}"
+
+
+def _n_fr(n, ready=None) -> str:
+    """'1 plugin prêt', '3 plugins prêts'; 'prêt' agrees with the ready count when given."""
+    ready = n if ready is None else ready
+    return f"{n} plugin{'s' if n != 1 else ''} prêt{'s' if ready > 1 else ''}"
+
+
 def status_short(statuses: dict) -> tuple[str, str]:
     """Short (fr, en) line for the permanent status label; the full text goes in the tooltip."""
     n = len(statuses or {})
@@ -88,12 +98,12 @@ def status_short(statuses: dict) -> tuple[str, str]:
     if not n:
         return ('Plugins : pas encore vérifiés', 'Plugins: not checked yet')
     if not bad:
-        return (f'{n} plugins prêts', f'{n} plugins ready')
+        return (_n_fr(n), f'{_n_en(n)} ready')
     name, kind, _ = bad[0]
     if kind in ('failed', 'host_missing'):
         return ('Vérification des plugins impossible', 'Plugin check not possible')
-    return (f'{n - len(bad)} sur {n} plugins prêts : {name} à voir',
-            f'{n - len(bad)} of {n} plugins ready: {name} needs attention')
+    return (f'{n - len(bad)} sur {_n_fr(n, n - len(bad))} : {name} à voir',
+            f'{n - len(bad)} of {_n_en(n)} ready: {name} needs attention')
 
 
 class PluginCheckWorker(QThread):

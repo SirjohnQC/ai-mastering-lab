@@ -189,3 +189,38 @@ def test_window_wiring_second_press_does_nothing(tmp_path, monkeypatch):
         release.set()
         w.learning.shutdown()
         w.close()
+
+
+def test_check_done_refreshes_album_cards(tmp_path, monkeypatch):
+    # Final review I5: a check-again result can make a pre-master stale; the ALBUM cards must say so.
+    import json
+    import pytest
+    QApplication.instance() or QApplication([])
+    try:
+        from mastering_lab.desktop import MainWindow
+    except Exception as exc:
+        pytest.skip(f'desktop not importable in this run: {exc}')
+    for sub in ('settings', 'sound/source', 'sound/ref', 'sound/output'):
+        (tmp_path / sub).mkdir(parents=True, exist_ok=True)
+    (tmp_path / 'settings' / 'vst_roles.json').write_text(json.dumps({'setup_complete': True}), encoding='utf-8')
+    monkeypatch.setattr('mastering_lab.plugin_calibration.calibrate_all', lambda *a, **k: READY)
+    w = MainWindow(tmp_path)
+    try:
+        if getattr(w, '_plugin_check_worker', None) is not None:
+            w._plugin_check_worker.wait(3000)
+        refreshed = []
+        monkeypatch.setattr(w.album, '_refresh', lambda: refreshed.append(1))
+        w._plugin_check_done(READY)
+        assert refreshed == [1]
+    finally:
+        w.learning.shutdown()
+        w.close()
+
+
+def test_status_text_one_plugin_is_singular():
+    from mastering_lab.plugin_check_worker import status_short
+    fr, en = status_text({'A': {'status': 'ready'}}, 'fr')
+    assert fr == '1 plugin prêt pour le pré-master IA.'
+    assert en == '1 plugin ready for the AI pre-master.'
+    fr, en = status_short({'A': {'status': 'ready'}})
+    assert '1 plugins' not in en and '1 plugins' not in fr
