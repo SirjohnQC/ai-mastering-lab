@@ -215,3 +215,16 @@ def test_learning_tooltip_status_error_and_reference_hint_follow_language(window
     message = window.statusBar().currentMessage()
     assert 'boom' in message
     assert message.startswith('LEARNING status not shown' if lang == 'en' else 'Statut LEARNING non affiché')
+
+
+def test_readme_and_package_agree_with_the_app_version():
+    # Final review M9: README and pyproject never contradict the app version.
+    import re
+    from pathlib import Path
+    from mastering_lab.version import APP_VERSION
+    repo = Path(__file__).resolve().parents[1]
+    py = (repo / 'pyproject.toml').read_text(encoding='utf-8')
+    assert re.search(r'^version = "([^"]+)"', py, re.M).group(1) == APP_VERSION
+    readme = (repo / 'README.md').read_text(encoding='utf-8')
+    assert f'**v{APP_VERSION}**' in readme and f'`{APP_VERSION}`' in readme
+    assert '0.29.1' not in readme
