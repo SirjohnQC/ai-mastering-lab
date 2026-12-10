@@ -414,6 +414,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     rep_before = _render_mix(mix_fn, folder, balanced, names, {}, raw_before)
     parts_before = _parts(balanced, names, sources, {})
     mode, final_raw, mix_judge = 'none', None, {}
+    not_kept = {}           # stem -> character families the safe subset left out (I4)
 
     from .premaster_judge import clarity
     from .spectrum_check import scan_spectrum
@@ -455,9 +456,13 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
             if safe_prints:
                 mix_judge['safe_subset'] = check(raw_safe, safe_prints)
                 if mix_judge['safe_subset']['ok']:
+                    not_kept = {n: fams for n, r in results.items() if _printed(r)
+                                for fams in [sorted({a.get('family') for a in _applied_entries(r, index)
+                                                     if a.get('family') not in SAFE_FAMILIES})] if fams}
                     mode, final_raw, results, prints = 'safe_subset', raw_safe, safe, safe_prints
             else:
-                mix_judge['safe_subset'] = {'ok': False, 'reasons': ['no safe fixes to print']}
+                mix_judge['safe_subset'] = {'ok': False, 'reasons': ['no safe fixes to print'],
+                                            'reasons_fr': ['aucune correction sûre à imprimer']}
     if mode == 'none':
         results, prints = {}, {}
 
@@ -494,6 +499,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         'hermes': {**hermes_report, 'enabled': bool(hermes)},
         'stems': stems_report,
         'mix_judge': {**mix_judge, 'stem_thresholds': stem_thresholds()},
+        'not_kept_safe_subset': not_kept,
         'before_wav': str(before_wav) if before_wav else None,
         'after_wav': str(after_wav) if after_wav else None,
         'loudness_match': match,

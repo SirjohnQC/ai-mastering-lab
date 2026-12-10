@@ -189,13 +189,16 @@ def test_auto_de_sizzle_skips_premaster_deesser_stems(song, monkeypatch):
     scanned = []
     monkeypatch.setattr(de_sizzle, 'auto_sizzle_passages',
                         lambda path, *, stop=None: scanned.append(str(path)) or [])
-    _run(tmp, folder, Mixer(), premaster=True, auto_cleanup=True,
-         premaster_fn=FakePremaster(deesser=('Lead Vocals',)))
+    result = _run(tmp, folder, Mixer(), premaster=True, auto_cleanup=True,
+                  premaster_fn=FakePremaster(deesser=('Lead Vocals',)))
     assert vocal not in scanned
+    # Final review I4 / spec 12.3: the skip is recorded so "What was done" can say so.
+    assert [Path(p).stem for p in result['album_auto_de_sizzle_skipped']] == ['Lead Vocals']
     # Without the pre-master the vocal is still scanned.
     scanned.clear()
-    _run(tmp, folder, Mixer(), auto_cleanup=True)
+    result = _run(tmp, folder, Mixer(), auto_cleanup=True)
     assert vocal in scanned
+    assert result['album_auto_de_sizzle_skipped'] == []
 
 
 def test_auto_stem_sizzle_skip_unit(song, monkeypatch):

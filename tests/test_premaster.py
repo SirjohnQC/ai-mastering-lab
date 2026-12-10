@@ -177,6 +177,14 @@ def test_mix_judge_failure_falls_back_to_safe_subset(song, monkeypatch):
         assert {a['family'] for a in s['applied']} <= safe
     assert report['mix_judge']['full']['ok'] is False and report['mix_judge']['safe_subset']['ok'] is True
     assert prepared and Path(report['after_wav']).is_file()
+    # Final review I4: the character fixes the safe subset dropped are named, per stem.
+    dropped = report['not_kept_safe_subset']
+    assert dropped and all(fams and not set(fams) & safe for fams in dropped.values())
+
+
+def test_full_mode_names_no_dropped_character_fixes(song):
+    prepared, report = _run(song)
+    assert report['mode'] == 'full' and report.get('not_kept_safe_subset') in (None, {})
 
 
 def test_mix_judge_failing_twice_gives_no_premaster(song, monkeypatch):

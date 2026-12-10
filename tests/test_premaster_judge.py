@@ -453,3 +453,14 @@ def test_harm_ring_still_blames_a_spanning_bell_as_a_family():
 def test_judge_version_is_v5():
     from mastering_lab.premaster_judge import JUDGE_VERSION
     assert JUDGE_VERSION == 'judge-v5'
+
+
+def test_mix_reasons_come_in_french_too():
+    # Final review I4: the ALBUM page shows why the whole-mix check said no, in both languages.
+    warn = {'code': 'resonance', 'severity': 'warn', 'freq_hz': 2100.0}
+    res = _mix_judge(_clar(6.0), _clar(6.0 - MARGIN - 0.5), [], [warn], before_peak=-6.0, after_peak=-2.0)
+    assert len(res['reasons_fr']) == len(res['reasons']) == 3
+    assert res['reasons_fr'][0].startswith('auto : la clarté de la voix a baissé de')
+    assert res['reasons_fr'][1] == 'nouvelle alerte de spectre : resonance à 2100 Hz'
+    assert res['reasons_fr'][2].startswith('la crête a monté de 4.0 dB')
+    assert _mix_judge(_clar(6), _clar(6))['reasons_fr'] == []

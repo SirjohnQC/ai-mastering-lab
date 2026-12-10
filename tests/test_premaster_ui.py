@@ -62,8 +62,13 @@ def test_what_was_done_premaster_lines_both_languages():
 
 def test_what_was_done_premaster_off_and_partial():
     off = {'enabled': True, 'mode': 'none', 'error': 'RuntimeError: boom', 'hermes': {}, 'stems': {}}
-    en = [e for _, e in what_was_done({'album_premaster': off})]
-    assert en == ['Pre-master off for this song: RuntimeError: boom']
+    items = what_was_done({'album_premaster': off})
+    assert [e for _, e in items] == [
+        'AI pre-master could not run on this song (RuntimeError: boom); '
+        'the song was produced without it.']
+    assert [f for f, _ in items] == [
+        "Le pré-master IA n'a pas pu tourner sur cette chanson (RuntimeError: boom) ; "
+        'la chanson a été produite sans lui.']
     assert what_was_done({'album_premaster': {'enabled': False}}) == []
     partial = sample_report(hermes={'mode': 'partial', 'fallback_stems': {'Bass': 'bad answer'}})
     en = [e for _, e in what_was_done({'album_premaster': partial})]
@@ -272,7 +277,7 @@ def test_song_card_premaster_summary_and_next_step(album, tmp_path):
     report = sample_report(_wav(tmp_path / 'b.wav'), _wav(tmp_path / 'a.wav'))
     track = _produced(tmp_path, report)
     summary, nxt = album._premaster_card_text(track)
-    assert summary == 'Pre-master: 2 fixes on 1 stems · Hermes not used · 1 stand-ins'
+    assert summary == 'Pre-master: 2 fixes on 1 stem · Hermes not used · 1 stand-in'
     assert nxt == 'Next: listen to Before/After in LEARNING, then Check & export.'
     album.project['tracks'] = [track]
     album._refresh()
@@ -296,11 +301,13 @@ def test_song_card_premaster_modes(album, tmp_path, monkeypatch):
     partial = sample_report(hermes={'mode': 'partial', 'fallback_stems': {'Bass': 'x'}})
     assert 'Hermes decided some stems' in album._premaster_card_text(_produced(tmp_path, partial))[0]
     off = {'enabled': True, 'mode': 'none', 'error': 'boom'}
-    assert album._premaster_card_text(_produced(tmp_path, off)) == ('Pre-master off for this song', '')
+    assert album._premaster_card_text(_produced(tmp_path, off)) == (
+        'Pre-master could not run · song produced without it',
+        'Next: produce again to retry the AI pre-master.')
     assert album._premaster_card_text(_produced(tmp_path, {'enabled': False})) == ('', '')
     monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'fr')
     fr = album._premaster_card_text(_produced(tmp_path, hermes))[0]
-    assert fr == 'Pré-master : 2 corrections sur 1 stems · Hermes a décidé · 1 substituts'
+    assert fr == 'Pré-master : 2 corrections sur 1 stem · Hermes a décidé · 1 substitut'
 
 
 def test_what_was_done_lists_a_dropped_notch_with_its_hz():
@@ -346,3 +353,80 @@ def test_close_never_destroys_a_running_album_worker(album, monkeypatch):
         w.wait(5000)
         if w in plugin_check_worker._ORPHANS:
             plugin_check_worker._ORPHANS.remove(w)
+
+
+# ---- final review I4: the whole-mix judge's verdict is shown, never "off" while on -------------
+def _rejected():
+    return {'enabled': True, 'mode': 'none', 'hermes': {}, 'stems': {},
+            'mix_judge': {'full': {'ok': False, 'reasons': ['car: vocal clarity fell 4.0 dB (limit 3 dB)'],
+                                   'reasons_fr': ['auto : la clarté de la voix a baissé de 4.0 dB (limite 3 dB)']},
+                          'safe_subset': {'ok': False, 'reasons': ['peak rose 3.5 dB (limit 3 dB)'],
+                                          'reasons_fr': ['la crête a monté de 3.5 dB (limite 3 dB)']}}}
+
+
+def _safe_kept():
+    rep = sample_report()
+    rep['mode'] = 'safe_subset'
+    rep['mix_judge'] = {'full': {'ok': False, 'reasons': ['new spectrum warning: resonance at 2100 Hz'],
+                                 'reasons_fr': ['nouvelle alerte de spectre : resonance à 2100 Hz']},
+                        'safe_subset': {'ok': True, 'reasons': [], 'reasons_fr': []}}
+    rep['not_kept_safe_subset'] = {'Bass': ['saturation'], 'Lead Vocals': ['dynamics', 'width']}
+    return rep
+
+
+def test_what_was_done_says_why_the_mix_judge_rejected_the_premaster():
+    items = what_was_done({'album_premaster': _rejected()})
+    en = [e for _, e in items]
+    fr = [f for f, _ in items]
+    assert en == ['AI pre-master not kept: the whole-mix check found car: vocal clarity fell 4.0 dB '
+                  '(limit 3 dB); with EQ cuts only: peak rose 3.5 dB (limit 3 dB). '
+                  'The song was produced without the pre-master.']
+    assert fr == ["Pré-master IA non gardé : la vérification du mix entier a trouvé auto : la clarté de "
+                  "la voix a baissé de 4.0 dB (limite 3 dB) ; avec les coupes d'EQ seules : la crête a "
+                  "monté de 3.5 dB (limite 3 dB). La chanson a été produite sans le pré-master."]
+    assert not any('off' in e for e in en)
+
+
+def test_what_was_done_says_the_safe_subset_dropped_character_fixes():
+    items = what_was_done({'album_premaster': _safe_kept()})
+    en = [e for _, e in items]
+    fr = [f for f, _ in items]
+    line = ('AI pre-master kept EQ cuts only: the whole-mix check found new spectrum warning: '
+            'resonance at 2100 Hz. Character fixes dropped: Bass saturation; Lead Vocals dynamics, width.')
+    assert line in en
+    assert any(f.startswith("Pré-master IA : coupes d'EQ seulement gardées : la vérification du mix entier "
+                            "a trouvé nouvelle alerte de spectre : resonance à 2100 Hz. Corrections de "
+                            "caractère retirées : Bass saturation") for f in fr)
+
+
+def test_what_was_done_cancelled_is_its_own_line():
+    items = what_was_done({'album_premaster': {'enabled': True, 'mode': 'cancelled'}})
+    assert [e for _, e in items] == ['AI pre-master cancelled; the song was produced without it.']
+    assert [f for f, _ in items] == ['Pré-master IA annulé ; la chanson a été produite sans lui.']
+
+
+def test_what_was_done_says_auto_de_sizzle_skipped_premaster_deessed_stems(tmp_path):
+    items = what_was_done({'album_premaster': sample_report(),
+                           'album_auto_de_sizzle_skipped': [str(tmp_path / 'Lead Vocals.wav')]})
+    en = [e for _, e in items]
+    fr = [f for f, _ in items]
+    assert 'Automatic cleanup skipped (the pre-master already de-essed): Lead Vocals' in en
+    assert 'Nettoyage automatique sauté (le pré-master a déjà traité les sifflantes) : Lead Vocals' in fr
+
+
+def test_song_card_mix_judge_verdicts_with_next_step(album, tmp_path, monkeypatch):
+    from mastering_lab import album_studio_ui
+    summary, nxt = album._premaster_card_text(_produced(tmp_path, _rejected()))
+    assert summary == 'Pre-master not kept (whole-mix check) · song produced without it'
+    assert nxt == 'Next: read why in LEARNING (What was done), then Check & export.'
+    summary, nxt = album._premaster_card_text(_produced(tmp_path, _safe_kept()))
+    assert summary == ('Pre-master: EQ cuts only (character fixes dropped) · 2 fixes on 1 stem'
+                       ' · Hermes not used · 1 stand-in')
+    assert nxt == 'Next: read why in LEARNING (What was done), then Check & export.'
+    summary, nxt = album._premaster_card_text(_produced(tmp_path, {'enabled': True, 'mode': 'cancelled'}))
+    assert summary == 'Pre-master cancelled · song produced without it'
+    assert nxt == 'Next: produce again to apply the AI pre-master.'
+    monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'fr')
+    summary, nxt = album._premaster_card_text(_produced(tmp_path, _rejected()))
+    assert summary == 'Pré-master non gardé (vérification du mix entier) · chanson produite sans lui'
+    assert nxt == 'Prochaine étape : lisez pourquoi dans LEARNING (Ce qui a été fait), puis Vérifier et exporter.'

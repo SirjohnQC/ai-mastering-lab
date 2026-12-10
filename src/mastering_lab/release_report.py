@@ -220,11 +220,55 @@ def premaster_done(report) -> list[tuple[str, str]]:
     elif hermes.get('mode') == 'partial':
         for stem, why in (hermes.get('fallback_stems') or {}).items():
             items.append((f'Hermes non utilisé pour {stem} : {why}', f'Hermes not used for {stem}: {why}'))
-    if rep.get('mode') == 'none' and rep.get('error'):
-        err = str(rep['error'])
-        items.append((f'Pré-master IA non appliqué à cette chanson : {err}',
-                      f'Pre-master off for this song: {err}'))
+    items.extend(_mix_verdict_lines(rep))
     return items
+
+
+def _judge_reasons(check) -> tuple[str, str]:
+    check = check if isinstance(check, dict) else {}
+    en = [str(r) for r in check.get('reasons') or []]
+    fr = [str(r) for r in check.get('reasons_fr') or []] or en
+    return '; '.join(fr) or '?', '; '.join(en) or '?'
+
+
+def _mix_verdict_lines(rep) -> list[tuple[str, str]]:
+    """What the whole-mix check decided, why, and that the song went on without it (I4)."""
+    mode = rep.get('mode')
+    judge = rep.get('mix_judge') if isinstance(rep.get('mix_judge'), dict) else {}
+    if mode == 'cancelled':
+        return [('Pré-master IA annulé ; la chanson a été produite sans lui.',
+                 'AI pre-master cancelled; the song was produced without it.')]
+    if mode == 'none' and rep.get('error'):
+        err = str(rep['error'])
+        return [(f"Le pré-master IA n'a pas pu tourner sur cette chanson ({err}) ; "
+                 'la chanson a été produite sans lui.',
+                 f'AI pre-master could not run on this song ({err}); the song was produced without it.')]
+    if mode == 'none' and isinstance(judge.get('full'), dict):
+        full_fr, full_en = _judge_reasons(judge.get('full'))
+        fr = f'Pré-master IA non gardé : la vérification du mix entier a trouvé {full_fr}'
+        en = f'AI pre-master not kept: the whole-mix check found {full_en}'
+        if isinstance(judge.get('safe_subset'), dict):
+            safe_fr, safe_en = _judge_reasons(judge.get('safe_subset'))
+            fr += f" ; avec les coupes d'EQ seules : {safe_fr}"
+            en += f'; with EQ cuts only: {safe_en}'
+        return [(fr + '. La chanson a été produite sans le pré-master.',
+                 en + '. The song was produced without the pre-master.')]
+    if mode == 'safe_subset':
+        full_fr, full_en = _judge_reasons(judge.get('full'))
+        dropped = rep.get('not_kept_safe_subset') if isinstance(rep.get('not_kept_safe_subset'), dict) else {}
+        fr = f"Pré-master IA : coupes d'EQ seulement gardées : la vérification du mix entier a trouvé {full_fr}."
+        en = f'AI pre-master kept EQ cuts only: the whole-mix check found {full_en}.'
+        if dropped:
+            fr += ' Corrections de caractère retirées : ' + '; '.join(
+                f"{s} {', '.join(_FAMILY_FR.get(f, f) for f in fams)}" for s, fams in dropped.items())
+            en += ' Character fixes dropped: ' + '; '.join(
+                f"{s} {', '.join(fams)}" for s, fams in dropped.items())
+            fr, en = fr + '.', en + '.'
+        else:
+            fr += ' Les corrections de caractère ont été retirées.'
+            en += ' The character fixes were dropped.'
+        return [(fr, en)]
+    return []
 
 
 def what_was_done(result: dict) -> list[tuple[str, str]]:
@@ -236,6 +280,11 @@ def what_was_done(result: dict) -> list[tuple[str, str]]:
         names = _stem_names(cleanup)
         items.append((f'Le nettoyage automatique a calmé les passages agressifs sur : {names}',
                       f'Automatic cleanup tamed harsh passages on: {names}'))
+    skipped = r.get('album_auto_de_sizzle_skipped')
+    if isinstance(skipped, list) and skipped:
+        names = _stem_names(skipped)
+        items.append((f'Nettoyage automatique sauté (le pré-master a déjà traité les sifflantes) : {names}',
+                      f'Automatic cleanup skipped (the pre-master already de-essed): {names}'))
     selected = r.get('album_selected_candidate')
     plan = ((r.get('album_ai_decisions') or {}).get('plan') or {})
     gains = plan.get(selected) if isinstance(plan, dict) and selected else None

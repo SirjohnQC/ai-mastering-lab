@@ -312,6 +312,9 @@ def _finding_key(f):
     return f.get('code'), None if hz is None else round(float(hz) / max(6.0, RING_TOLERANCE * float(hz)))
 
 
+_SYSTEM_FR = {'car': 'auto', 'phone': 'téléphone', 'earbuds': 'écouteurs'}
+
+
 def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts=None,
               before_peak_db=None, after_peak_db=None, clarity_fn=None, scan_fn=None) -> dict:
     """{'ok', 'reasons', ...}: not ok on a clarity drop beyond the step 1 margin, a new spectrum
@@ -320,7 +323,7 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
     if scan_fn is None:
         from .spectrum_check import scan_spectrum as scan_fn
     clarity_fn = clarity_fn or clarity
-    reasons, notes = [], []
+    reasons, reasons_fr, notes = [], [], []
     cb, ca = clarity_fn(before_parts, settings), clarity_fn(after_parts, settings)
     for system in CLARITY_SYSTEMS:
         b, a = (cb or {}).get(system), (ca or {}).get(system)
@@ -328,6 +331,8 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
             continue
         if b - a > margin:
             reasons.append(f'{system}: vocal clarity fell {b - a:.1f} dB (limit {margin:g} dB)')
+            reasons_fr.append(f'{_SYSTEM_FR.get(system, system)} : la clarté de la voix a baissé de '
+                              f'{b - a:.1f} dB (limite {margin:g} dB)')
     warn_b, err_b = _scan(scan_fn, before_wav, settings)
     warn_a, err_a = _scan(scan_fn, after_wav, settings)
     if err_b or err_a:
@@ -338,13 +343,16 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
             if _finding_key(f) not in known:
                 hz = f.get('freq_hz')
                 reasons.append(f"new spectrum warning: {f.get('code')}" + (f' at {hz:g} Hz' if hz else ''))
+                reasons_fr.append(f"nouvelle alerte de spectre : {f.get('code')}" + (f' à {hz:g} Hz' if hz else ''))
     pb = before_peak_db if before_peak_db is not None else _peak_db(before_wav)
     pa = after_peak_db if after_peak_db is not None else _peak_db(after_wav)
     if pa <= SILENT_MIX_DB < pb:
         reasons.append('the pre-master silences the whole mix')
+        reasons_fr.append('le pré-master rend tout le mix silencieux')
     elif pa > pb + PEAK_RISE_DB:
         reasons.append(f'peak rose {pa - pb:.1f} dB (limit {PEAK_RISE_DB:g} dB)')
-    return {'ok': not reasons, 'reasons': reasons, 'notes': notes,
+        reasons_fr.append(f'la crête a monté de {pa - pb:.1f} dB (limite {PEAK_RISE_DB:g} dB)')
+    return {'ok': not reasons, 'reasons': reasons, 'reasons_fr': reasons_fr, 'notes': notes,
             'clarity_before': cb, 'clarity_after': ca,
             'peak_before_db': round(pb, 2), 'peak_after_db': round(pa, 2),
             'thresholds': {'clarity_drop_db': margin, 'peak_rise_db': PEAK_RISE_DB,

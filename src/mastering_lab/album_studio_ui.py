@@ -1502,29 +1502,54 @@ class AlbumStudioPage(QWidget):
         report = result.get('album_premaster')
         if not isinstance(report, dict) or not report.get('enabled'):
             return '', ''
-        if report.get('mode') == 'none':
-            return self._album_text('Pré-master désactivé pour cette chanson',
-                                    'Pre-master off for this song'), ''
-        stems = report.get('stems') if isinstance(report.get('stems'), dict) else {}
-        applied = [[a for a in (e or {}).get('applied') or [] if isinstance(a, dict)]
-                   for e in stems.values() if isinstance(e, dict)]
-        n = sum(len(a) for a in applied)
-        m = sum(1 for a in applied if a)
-        k = sum(1 for a in applied for x in a if x.get('real') is False)
-        mode = (report.get('hermes') or {}).get('mode') if isinstance(report.get('hermes'), dict) else None
-        fr_h, en_h = self.PREMASTER_HERMES.get(mode, self.PREMASTER_HERMES['fallback'])
-        summary = self._album_text(f'Pré-master : {n} corrections sur {m} stems · {fr_h} · {k} substituts',
-                                   f'Pre-master: {n} fixes on {m} stems · {en_h} · {k} stand-ins')
-        # One next step per song: a QC or LEARNING problem wins over Before/After.
-        wavs = [report.get('before_wav'), report.get('after_wav')]
+        mode = report.get('mode')
+        # One next step per song: a QC or LEARNING problem wins over the pre-master's own.
         verified = track.get('status') == 'qc_pass'
         if track.get('status') == 'needs_review':
             from .release_rules import qc_sort
             verified = qc_sort(result, release if release is not None else self._release_settings())[0] == 'accepted'
         verified = verified and Path(result.get('file') or '.').is_file()
         urgent = getattr(self, '_learning_tracks', {}).get(track.get('path')) in self.PREMASTER_URGENT
+        free = verified and not urgent and not track.get('error')
+        read_why = self._album_text(
+            'Prochaine étape : lisez pourquoi dans LEARNING (Ce qui a été fait), puis Vérifier et exporter.',
+            'Next: read why in LEARNING (What was done), then Check & export.')
+        # Never "off" while the switch is on (I4): say what happened and what to do next.
+        if mode == 'cancelled':
+            return (self._album_text('Pré-master annulé · chanson produite sans lui',
+                                     'Pre-master cancelled · song produced without it'),
+                    self._album_text('Prochaine étape : produisez à nouveau pour appliquer le pré-master IA.',
+                                     'Next: produce again to apply the AI pre-master.'))
+        if mode == 'none' and report.get('error'):
+            return (self._album_text("Le pré-master n'a pas pu tourner · chanson produite sans lui",
+                                     'Pre-master could not run · song produced without it'),
+                    self._album_text('Prochaine étape : produisez à nouveau pour réessayer le pré-master IA.',
+                                     'Next: produce again to retry the AI pre-master.'))
+        if mode == 'none':
+            return (self._album_text('Pré-master non gardé (vérification du mix entier) · chanson produite sans lui',
+                                     'Pre-master not kept (whole-mix check) · song produced without it'),
+                    read_why if free else '')
+        stems = report.get('stems') if isinstance(report.get('stems'), dict) else {}
+        applied = [[a for a in (e or {}).get('applied') or [] if isinstance(a, dict)]
+                   for e in stems.values() if isinstance(e, dict)]
+        n = sum(len(a) for a in applied)
+        m = sum(1 for a in applied if a)
+        k = sum(1 for a in applied for x in a if x.get('real') is False)
+        h_mode = (report.get('hermes') or {}).get('mode') if isinstance(report.get('hermes'), dict) else None
+        fr_h, en_h = self.PREMASTER_HERMES.get(h_mode, self.PREMASTER_HERMES['fallback'])
+        fr_n = f"{n} correction{'s' if n != 1 else ''} sur {m} stem{'s' if m != 1 else ''}"
+        en_n = f"{n} fix{'es' if n != 1 else ''} on {m} stem{'s' if m != 1 else ''}"
+        fr_k = f"{k} substitut{'s' if k != 1 else ''}"
+        en_k = f"{k} stand-in{'s' if k != 1 else ''}"
+        fr_safe, en_safe = (("coupes d'EQ seulement (corrections de caractère retirées) · ",
+                             'EQ cuts only (character fixes dropped) · ') if mode == 'safe_subset' else ('', ''))
+        summary = self._album_text(f'Pré-master : {fr_safe}{fr_n} · {fr_h} · {fr_k}',
+                                   f'Pre-master: {en_safe}{en_n} · {en_h} · {en_k}')
+        if mode == 'safe_subset':
+            return summary, read_why if free else ''
+        wavs = [report.get('before_wav'), report.get('after_wav')]
         nxt = ''
-        if all(w and Path(w).is_file() for w in wavs) and verified and not urgent and not track.get('error'):
+        if all(w and Path(w).is_file() for w in wavs) and free:
             nxt = self._album_text(
                 'Prochaine étape : écoutez Avant/Après dans LEARNING, puis Vérifier et exporter.',
                 'Next: listen to Before/After in LEARNING, then Check & export.')
