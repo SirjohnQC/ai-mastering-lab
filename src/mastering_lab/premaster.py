@@ -296,12 +296,17 @@ def _probe_freqs(applied_fixes, after) -> list:
 def run_premaster(config: dict, folder: Path, target_dir: Path, *, root: Path, hermes=True, ask=None,
                   runner=None, render_mix_fn=None, stop=None, progress=None,
                   owner_saturation=frozenset()) -> tuple:
-    """(prepared {track index: print path}, report). Never raises."""
+    """(prepared {track index: print path}, report). Never raises. A cancel (stop set) gives
+    mode 'cancelled' with no prints, never an error (ruling R37)."""
     try:
         return _run(config, folder, target_dir, root=root, hermes=hermes, ask=ask, runner=runner,
                     render_mix_fn=render_mix_fn, stop=stop, progress=progress,
                     owner_saturation=owner_saturation)
+    except _Stopped:
+        return {}, {'enabled': True, 'mode': 'cancelled'}
     except Exception as exc:
+        if stop is not None and stop.is_set():
+            return {}, {'enabled': True, 'mode': 'cancelled'}
         return {}, {'enabled': True, 'mode': 'none', 'error': f'{type(exc).__name__}: {exc}'}
 
 
@@ -316,7 +321,9 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     names = _stem_names(tracks)
     sources = {n: Path(str(t['file'])).resolve() for n, t in zip(names, tracks)}
     roles = {n: role_of(t) for n, t in zip(names, tracks)}
-    render_kw = {'root': root}
+    # One set per run: a real plugin that timed out once uses its stand-in for every later
+    # render of this run (ruling R37). `stop` reaches the host, which is killed on cancel.
+    render_kw = {'root': root, 'stop': stop, 'timed_out': set()}
     if runner is not None:
         render_kw['runner'] = runner
 
@@ -344,13 +351,15 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
 
     _check_stop(stop)
     _say(progress, f'{folder.name}: pre-master, ' + ('Hermes decides' if hermes else 'rule defaults'))
-    decisions, hermes_report = decide(candidates, questions, measures, ask=ask, enabled=bool(hermes))
+    decisions, hermes_report = decide(candidates, questions, measures, ask=ask, enabled=bool(hermes),
+                                      stop=stop)
 
     _check_stop(stop)
     _say(progress, f'{folder.name}: pre-master, rendering stem prints')
     plan = fixes_for(candidates, decisions)
     index = _fixes_index(plan)
     results = render_all(sources, plan, out_dir, **render_kw)
+    _check_stop(stop)       # a cancelled render leaves stems untouched: never judge or keep that
 
     # ---- per-stem judge: drop families (notches one by one, R34), re-render once ----
     _check_stop(stop)
@@ -383,6 +392,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         # Full stem dict keeps each print's stem-<index> name; stems not re-planned come back
         # 'no fixes' at no cost and are ignored here.
         again = render_all(sources, {n: plan[n] for n in dropped if n in plan}, out_dir, **render_kw)
+        _check_stop(stop)
         for n in dropped:
             res = again.get(n) or {}
             results[n] = res if _printed(res) else {'out': str(sources[n]), 'applied': [],
@@ -440,6 +450,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
             _say(progress, f'{folder.name}: pre-master, retrying with EQ cuts only')
             safe_plan = _safe(plan)
             safe = render_all(sources, safe_plan, out_dir, **render_kw)
+            _check_stop(stop)
             safe_prints = {n: r['out'] for n, r in safe.items() if _printed(r)}
             if safe_prints:
                 mix_judge['safe_subset'] = check(raw_safe, safe_prints)
@@ -452,6 +463,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
 
     before_wav = after_wav = None
     match = None
+    _check_stop(stop)
     if final_raw is not None:
         # Named by run key: another run (other gains, Hermes, owner saturation) in this folder
         # must never overwrite the audio a cached report points at.

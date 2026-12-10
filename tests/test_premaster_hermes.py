@@ -344,5 +344,82 @@ class BudgetTest(unittest.TestCase):
         self.assertTrue(dec[c['id']]['apply'])
 
 
+
+class StopTest(unittest.TestCase):
+    """Final review I2 / ruling R37: the Hermes step gives up as soon as the owner cancels."""
+
+    def setUp(self):
+        self.cands, self.ms = build(['0 Lead Vocals', '3 Bass'])
+        self.qs = open_questions(self.cands)
+
+    def test_stop_set_asks_nothing(self):
+        import threading
+        stop = threading.Event(); stop.set()
+        calls = []
+        dec, rep = ph.decide(self.cands, self.qs, self.ms, ask=lambda p: calls.append(p), stop=stop)
+        self.assertEqual(calls, [])
+        self.assertTrue(rep.get('cancelled'))
+        self.assertEqual(set(dec), {c['id'] for c in self.cands})       # still a full rule plan
+
+    def test_hung_hermes_call_gives_up_on_stop(self):
+        import threading
+        import time as _t
+        stop = threading.Event()
+        threading.Timer(0.2, stop.set).start()
+
+        def hung(payload):
+            _t.sleep(5)
+            return {}
+        t0 = _t.monotonic()
+        _, rep = ph.decide(self.cands, self.qs, self.ms, ask=hung, stop=stop)
+        self.assertLess(_t.monotonic() - t0, 2.0)
+        self.assertTrue(rep.get('cancelled'))
+
+
+class QuestionIdTest(unittest.TestCase):
+    """A question shares its candidate's id (e.g. Bass:saturation:1). Hermes often answers only
+    one of the two; the other is derived, never invented (T13, final review triage)."""
+
+    def setUp(self):
+        self.cands, self.ms = build(['3 Bass'])
+        self.qs = open_questions(self.cands)
+        self.qid = self.qs[0]['id']
+        self.assertTrue(self.qid.endswith(':saturation:1'))
+
+    def test_decision_missing_but_question_answered(self):
+        a = good_answer(self.cands, self.qs)
+        del a['decisions'][self.qid]
+        a['answers'][self.qid] = 'no'
+        dec, rep = ph.decide(self.cands, self.qs, self.ms, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'hermes', rep)
+        self.assertFalse(dec[self.qid]['apply'])
+        self.assertIn('no', dec[self.qid]['reason'])
+
+    def test_answer_missing_but_decision_given(self):
+        a = good_answer(self.cands, self.qs)
+        a['answers'] = {}
+        a['decisions'][self.qid]['apply'] = False
+        dec, rep = ph.decide(self.cands, self.qs, self.ms, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'hermes', rep)
+        self.assertFalse(dec[self.qid]['apply'])
+        self.assertEqual(rep['answers'][self.qid], 'no')
+
+    def test_both_missing_is_still_rejected(self):
+        a = good_answer(self.cands, self.qs)
+        del a['decisions'][self.qid]
+        a['answers'] = {}
+        _, rep = ph.decide(self.cands, self.qs, self.ms, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'fallback')
+
+    def test_level_question_still_needs_its_answer(self):
+        c = {'id': 'fx:level:1', 'stem': 'fx', 'role': 'fx_other', 'code': 'premaster_level',
+             'action': 'level', 'plugin': 'p', 'params': {'gain_db': -6}, 'evidence': {}, 'severity': 'info',
+             'default': True, 'strength_range': [1, 1], 'family': 'level', 'why_en': 'w', 'why_fr': 'w'}
+        qs = open_questions([c])
+        a = {'decisions': {c['id']: {'apply': True, 'strength': 1.0, 'reason': 'r'}}, 'answers': {}}
+        _, rep = ph.decide([c], qs, {'fx': {'peak_dbfs': -3}}, ask=lambda p: a)
+        self.assertEqual(rep['mode'], 'fallback')
+
+
 if __name__ == '__main__':
     unittest.main()

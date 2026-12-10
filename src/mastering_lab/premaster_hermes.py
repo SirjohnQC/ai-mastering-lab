@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
 import time
 from urllib.error import URLError
 from urllib.parse import urlparse
@@ -55,39 +56,65 @@ def request(payload: dict, *, model='hermes3:8b', endpoint='http://127.0.0.1:114
     return json.loads(raw)
 
 
+def _check_decision(cid, d):
+    if not isinstance(d, dict) or set(d) != {'apply', 'strength', 'reason'}:
+        raise ValueError(f'Hermes answer: bad decision shape for {cid}')
+    if not isinstance(d['apply'], bool):
+        raise ValueError(f'Hermes answer: apply must be boolean for {cid}')
+    s = d['strength']
+    if isinstance(s, bool) or not isinstance(s, (int, float)) or s not in STRENGTHS:
+        raise ValueError(f'Hermes answer: strength {s!r} not allowed for {cid}')
+    if not isinstance(d['reason'], str) or not d['reason'].strip():
+        raise ValueError(f'Hermes answer: empty reason for {cid}')
+    return {'apply': d['apply'], 'strength': float(s), 'reason': d['reason'].strip()}
+
+
+def _yes_no(q) -> bool:
+    return sorted(q.get('choices') or []) == ['no', 'yes']
+
+
 def validate(answer: dict, candidates: list, questions: list) -> dict:
-    """Reject (never clamp) anything outside the candidates, strengths and choices."""
+    """Reject (never clamp) anything outside the candidates, strengths and choices.
+
+    A question shares its candidate's id. Hermes may answer only one of the two: a missing
+    decision is derived from the question's answer, and a missing yes/no answer from the
+    decision's apply. Both missing, or a level question without its answer, is rejected."""
     if not isinstance(answer, dict) or set(answer) != {'decisions', 'answers'}:
         raise ValueError('Hermes answer: bad root keys')
     decisions, answers = answer['decisions'], answer['answers']
     if not isinstance(decisions, dict) or not isinstance(answers, dict):
         raise ValueError('Hermes answer: decisions/answers must be objects')
+    qmap = {q['id']: q for q in questions}
+    unknown = sorted(set(answers) - set(qmap))
+    if unknown:
+        raise ValueError(f'Hermes answer: answers must cover exactly {sorted(qmap)}')
+    for qid, choice in answers.items():
+        if isinstance(choice, bool) or not isinstance(choice, str) or choice not in qmap[qid]['choices']:
+            raise ValueError(f'Hermes answer: {choice!r} is not a choice for {qid}')
     ids = {c['id'] for c in candidates}
-    missing, extra = sorted(ids - set(decisions)), sorted(set(decisions) - ids)
+    missing = sorted(ids - set(decisions) - set(answers))
+    extra = sorted(set(decisions) - ids)
     if missing:
         raise ValueError(f'Hermes answer: missing candidate id(s) {missing}')
     if extra:
         raise ValueError(f'Hermes answer: unknown candidate id(s) {extra}')
     out = {}
+    answers = dict(answers)
     for cid in (c['id'] for c in candidates):
-        d = decisions[cid]
-        if not isinstance(d, dict) or set(d) != {'apply', 'strength', 'reason'}:
-            raise ValueError(f'Hermes answer: bad decision shape for {cid}')
-        if not isinstance(d['apply'], bool):
-            raise ValueError(f'Hermes answer: apply must be boolean for {cid}')
-        s = d['strength']
-        if isinstance(s, bool) or not isinstance(s, (int, float)) or s not in STRENGTHS:
-            raise ValueError(f'Hermes answer: strength {s!r} not allowed for {cid}')
-        if not isinstance(d['reason'], str) or not d['reason'].strip():
-            raise ValueError(f'Hermes answer: empty reason for {cid}')
-        out[cid] = {'apply': d['apply'], 'strength': float(s), 'reason': d['reason'].strip()}
-    qmap = {q['id']: q for q in questions}
-    if set(answers) != set(qmap):
-        raise ValueError(f'Hermes answer: answers must cover exactly {sorted(qmap)}')
-    for qid, choice in answers.items():
-        if choice not in qmap[qid]['choices'] or isinstance(choice, bool):
-            raise ValueError(f'Hermes answer: {choice!r} is not a choice for {qid}')
-    return {'decisions': out, 'answers': dict(answers)}
+        if cid in decisions:
+            out[cid] = _check_decision(cid, decisions[cid])
+        else:                                   # answered as a question only
+            q = qmap[cid]
+            out[cid] = {'apply': True, 'strength': 1.0,
+                        'reason': f'Answered "{answers[cid]}" to: {q.get("question_en") or cid}'}
+    for qid, q in qmap.items():
+        if qid in answers:
+            continue
+        if qid in out and _yes_no(q):           # decided as a candidate only
+            answers[qid] = 'yes' if out[qid]['apply'] else 'no'
+        else:
+            raise ValueError(f'Hermes answer: answers must cover exactly {sorted(qmap)}')
+    return {'decisions': out, 'answers': answers}
 
 
 def _summary(c):
@@ -148,12 +175,37 @@ def _fallback(candidates, questions, measures, reason=None):
 _CONN = (URLError, ConnectionError, TimeoutError)
 
 
+class _Cancelled(Exception):
+    pass
+
+
+def _ask_stoppable(call, stop):
+    """Run one Hermes call off-thread and give up as soon as `stop` is set (ruling R37).
+    The abandoned call ends on its own (its request timeout bounds it); its answer is ignored."""
+    box = {}
+
+    def run():
+        try:
+            box['answer'] = call()
+        except BaseException as exc:          # handed back to the caller below
+            box['error'] = exc
+    worker = threading.Thread(target=run, name='premaster-hermes', daemon=True)
+    worker.start()
+    while worker.is_alive():
+        if stop.wait(0.1):
+            raise _Cancelled('cancelled')
+    if 'error' in box:
+        raise box['error']
+    return box.get('answer')
+
+
 def decide(candidates, questions, measures, *, ask=None, enabled=True, model='hermes3:8b',
-           deadline_s=90):
+           deadline_s=90, stop=None):
     """Return (decisions, report). Asks Hermes once per stem; never raises.
 
     An invalid answer sends only that stem to rule defaults. A connection error
-    stops further requests and every remaining stem falls back.
+    stops further requests and every remaining stem falls back. Once `stop` is set, no more
+    stems are asked (a call in flight is abandoned) and the report carries 'cancelled'.
     """
     stems = {}
     start = time.monotonic()
@@ -167,35 +219,47 @@ def decide(candidates, questions, measures, *, ask=None, enabled=True, model='he
             qids[q['id']] = q
         decisions, bad, answers = {}, {}, {}
         down = None if enabled else 'Hermes off'
+        cancelled = False
         for stem, cs in stems.items():
             qs = [qids[c['id']] for c in cs if c['id'] in qids]
             remaining = deadline_s - (time.monotonic() - start)
+            if stop is not None and stop.is_set():
+                cancelled = True
             if down:
                 bad[stem] = down
+            elif cancelled:
+                bad[stem] = 'cancelled'
             elif remaining <= 0:
                 bad[stem] = 'time budget'
             else:
                 try:
                     payload = _payload(stem, cs, qs, measures)
-                    raw = ask(payload) if ask else request(payload, model=model,
-                                                           timeout=min(60, remaining))
+                    call = ((lambda: ask(payload)) if ask else
+                            (lambda: request(payload, model=model, timeout=min(60, remaining))))
+                    raw = call() if stop is None else _ask_stoppable(call, stop)
                     checked = validate(raw, cs, qs)
                     d = copy.deepcopy(checked['decisions'])
                     _fold(d, checked['answers'], cs)
                     decisions.update(d)
                     answers.update(checked['answers'])
                     continue
+                except _Cancelled:
+                    cancelled = True
+                    bad[stem] = 'cancelled'
                 except _CONN as exc:
                     down = f'{type(exc).__name__}: {exc}'
                     bad[stem] = down
                 except Exception as exc:
                     bad[stem] = f'{type(exc).__name__}: {exc}'
             decisions.update(_fallback(cs, qs, measures))
+        flag = {'cancelled': True} if cancelled else {}
         if not bad:
             return decisions, {'mode': 'hermes', 'model': model, 'answers': answers, 'fallback_stems': {}}
         if len(bad) < len(stems):
-            return decisions, {'mode': 'partial', 'model': model, 'answers': answers, 'fallback_stems': bad}
-        reason = down or '; '.join(f'{k}: {v}' for k, v in bad.items())
-        return decisions, {'mode': 'fallback', 'reason': reason, 'fallback_stems': bad}
+            return decisions, {'mode': 'partial', 'model': model, 'answers': answers, 'fallback_stems': bad,
+                               **flag}
+        reason = down or ('cancelled' if cancelled and set(bad.values()) == {'cancelled'} else
+                          '; '.join(f'{k}: {v}' for k, v in bad.items()))
+        return decisions, {'mode': 'fallback', 'reason': reason, 'fallback_stems': bad, **flag}
     except Exception as exc:
         return {}, {'mode': 'fallback', 'reason': f'{type(exc).__name__}: {exc}', 'fallback_stems': {}}

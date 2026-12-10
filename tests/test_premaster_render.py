@@ -444,6 +444,97 @@ class RenderAllTests(Base):
         self.assertEqual(list((self.dir / 'premaster').glob('stem-1-*')), [])
 
 
+
+class StopAndTimeoutTests(Base):
+    """Final review I2 / ruling R37: stop reaches the host, a hung plugin costs one timeout."""
+
+    def setUp(self):
+        super().setUp()
+        self.voc = self.dir / 'Voc.wav'
+        sf.write(str(self.voc), tone_noise(seed=9), SR, subtype='PCM_24')
+        self.stems = {'Gtr': self.src, 'Voc': self.voc}
+        self.plan = {'Gtr': EQ_FIXES,
+                     'Voc': [fix('Voc:compress:1', 'compress', {'threshold_rel_db': -7, 'ratio': 2}, stem='Voc')]}
+
+    run_all = RenderAllTests.run_all
+
+    def test_host_timeout_is_180_s_and_stop_reaches_the_host(self):
+        import threading
+        self.assertEqual(pr.HOST_TIMEOUT_S, 180)
+        seen = []
+
+        class Spy(FakeHost):
+            def __call__(self, *a, **kw):
+                seen.append((kw.get('timeout'), kw.get('stop')))
+                return super().__call__(*a, **kw)
+        stop = threading.Event()
+        pr.render_stem(self.src, self.dir / 'out.wav', EQ_FIXES, root=self.dir, runner=Spy(),
+                       host='C:/fake/host.exe', calibration=calibration(), stop=stop)
+        self.assertEqual(seen, [(180, stop)])
+
+    def test_stop_between_slots_raises_and_skips_the_rest(self):
+        import threading
+        stop = threading.Event()
+
+        class Stopper(FakeHost):
+            def __call__(self, *a, **kw):
+                stop.set()                      # the owner presses Cancel during Pro-Q 4
+                return super().__call__(*a, **kw)
+        h = Stopper()
+        comp = fix('Gtr:compress:1', 'compress', {'threshold_rel_db': -7, 'ratio': 2})
+        with self.assertRaises(pr.PremasterStopped):
+            pr.render_stem(self.src, self.dir / 'out.wav', EQ_FIXES + [comp], root=self.dir, runner=h,
+                           host='C:/fake/host.exe', calibration=calibration(), stop=stop)
+        self.assertEqual([c['plugin'] for c in h.calls], [PQ])
+        self.assertFalse((self.dir / 'out.wav').exists())
+
+    def test_host_stopped_is_a_stop_not_a_stand_in(self):
+        import threading
+        from mastering_lab.host import HostStopped
+        stop = threading.Event()
+
+        def killed(*a, **kw):
+            stop.set()
+            raise HostStopped('stopped')
+        with self.assertRaises(pr.PremasterStopped):
+            pr.render_stem(self.src, self.dir / 'out.wav', EQ_FIXES, root=self.dir, runner=killed,
+                           host='C:/fake/host.exe', calibration=calibration(), stop=stop)
+
+    def test_render_all_skips_queued_jobs_once_stopped(self):
+        import threading
+        stop = threading.Event(); stop.set()
+        h = FakeHost()
+        res = self.run_all(h, stop=stop)
+        self.assertEqual(h.calls, [])
+        for name in ('Gtr', 'Voc'):
+            self.assertTrue(res[name]['untouched']); self.assertEqual(res[name]['reason'], 'cancelled')
+        self.assertEqual(list((self.dir / 'premaster').glob('stem-*.json')), [])
+
+    def test_first_timeout_sends_that_plugin_to_its_stand_in_for_the_run(self):
+        import subprocess
+
+        class Hangs(FakeHost):
+            def __call__(self, exe, cmd, *, plugin, **kw):
+                if str(plugin) == PATHS[PROC]:
+                    self.calls.append({'plugin': PROC})
+                    raise subprocess.TimeoutExpired('mastering-host', kw.get('timeout'))
+                return super().__call__(exe, cmd, plugin=plugin, **kw)
+        self.plan['Gtr'] = EQ_FIXES + [fix('Gtr:compress:1', 'compress', {'threshold_rel_db': -7, 'ratio': 2})]
+        h = Hangs()
+        timed_out = set()
+        res = self.run_all(h, workers=1, timed_out=timed_out)
+        self.assertEqual(timed_out, {PROC})
+        self.assertEqual([c['plugin'] for c in h.calls].count(PROC), 1)
+        comps = [a for r in res.values() for a in r['applied'] if a['action'] == 'compress']
+        self.assertEqual(len(comps), 2)
+        self.assertTrue(all(a['real'] is False and a.get('fallback_reason') for a in comps))
+        # Later renders in the same run (judge re-render, safe subset) skip the plugin at once.
+        h2 = Hangs()
+        self.plan['Voc'] = [fix('Voc:compress:1', 'compress', {'threshold_rel_db': -8, 'ratio': 2}, stem='Voc')]
+        self.run_all(h2, timed_out=timed_out)
+        self.assertNotIn(PROC, [c['plugin'] for c in h2.calls])
+
+
 HOST_EXE = Path(__file__).resolve().parents[1] / 'native/build/mastering-host_artefacts/Release/mastering-host.exe'
 CAL_FILE = Path(__file__).resolve().parents[1] / 'settings/plugin_calibration.json'
 

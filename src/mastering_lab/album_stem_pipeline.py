@@ -284,9 +284,9 @@ def master_stem_folder(folder, output_dir, *, stop=None, progress=None,
             raise MasteringCancelled('Pré-master IA annulé.')
         premaster_report = premaster_report or {'enabled': True, 'mode': 'none'}
         premaster_prepared = dict(premaster_prepared or {})
-        # Mode 'none' (failure, cancel, nothing kept) or no prints: the song goes on
+        # Mode 'none' (failure, nothing kept), 'cancelled' or no prints: the song goes on
         # exactly as without the pre-master; only the report is kept for the UI.
-        if premaster_report.get('mode') == 'none' or not premaster_prepared:
+        if premaster_report.get('mode') in ('none', 'cancelled') or not premaster_prepared:
             premaster_prepared = {}
     deessed = set(premaster_report.get('deesser_stems') or ()) if premaster_prepared else set()
     automatic = {}

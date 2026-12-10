@@ -331,7 +331,55 @@ def test_stop_set_gives_no_premaster(song):
     stop = threading.Event()
     stop.set()
     prepared, report = _run(song, stop=stop)
-    assert prepared == {} and report['mode'] == 'none' and 'error' in report
+    # Final review I2 / R37 (T9): a cancel is its own outcome, not an error.
+    assert prepared == {} and report['mode'] == 'cancelled' and 'error' not in report
+
+
+def test_stop_during_render_cancels_and_threads_stop_and_timeouts(song, monkeypatch):
+    import threading
+    stop = threading.Event()
+    real = premaster.render_all
+    seen = []
+
+    def spy(*a, **k):
+        seen.append(k)
+        res = real(*a, **k)
+        stop.set()                      # the owner presses Cancel during the stem prints
+        return res
+    monkeypatch.setattr(premaster, 'render_all', spy)
+    asked = []
+    prepared, report = _run(song, stop=stop, ask=lambda p: asked.append(p) or ask_all_yes(p))
+    assert prepared == {} and report['mode'] == 'cancelled' and 'error' not in report
+    assert len(seen) == 1 and seen[0]['stop'] is stop and isinstance(seen[0]['timed_out'], set)
+    assert not list((song['target'] / 'premaster').glob('run-*.json'))
+
+
+def test_decide_gets_stop(song, monkeypatch):
+    import threading
+    stop = threading.Event()
+    got = {}
+    real = premaster.decide
+
+    def spy(*a, **k):
+        got.update(k)
+        return real(*a, **k)
+    monkeypatch.setattr(premaster, 'decide', spy)
+    _run(song, stop=stop)
+    assert got['stop'] is stop
+
+
+def test_one_timed_out_set_for_every_render_of_a_run(song, monkeypatch):
+    real = premaster.render_all
+    sets = []
+
+    def spy(*a, **k):
+        sets.append(k['timed_out'])
+        return real(*a, **k)
+    monkeypatch.setattr(premaster, 'render_all', spy)
+    monkeypatch.setattr(premaster, 'judge_mix',
+                        lambda *a, **k: {'ok': False, 'reasons': ['peak'], 'thresholds': {}})
+    _run(song)
+    assert len(sets) >= 2 and all(s is sets[0] for s in sets)
 
 
 def test_progress_messages(song):

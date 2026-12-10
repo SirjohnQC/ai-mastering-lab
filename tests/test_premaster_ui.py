@@ -313,3 +313,36 @@ def test_what_was_done_lists_a_dropped_notch_with_its_hz():
     fr = [f for f, _ in items]
     assert 'Tried, not kept: Bass notch 1482 Hz (The ring at 1482 Hz only fell 0.8 dB (needs 1 dB).)' in en
     assert any(f.startswith('Essayé, pas gardé : Bass creux 1482 Hz') for f in fr)
+
+
+def test_close_never_destroys_a_running_album_worker(album, monkeypatch):
+    # Final review I2: a worker still inside a pre-master is kept alive (orphaned), not destroyed.
+    import threading
+    from PySide6.QtCore import QThread
+    from mastering_lab import album_studio_ui, plugin_check_worker
+    release = threading.Event()
+
+    class Stuck(QThread):
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.cancelled = False
+
+        def cancel(self):
+            self.cancelled = True           # a hung host ignores it for a while
+
+        def run(self):
+            release.wait(10)
+    w = Stuck(album)
+    album._worker = w
+    w.start()
+    monkeypatch.setattr(album_studio_ui.AlbumStudioPage, 'SHUTDOWN_WAIT_MS', 100)
+    try:
+        album.shutdown()
+        assert w.cancelled
+        assert w.isRunning() and w.parent() is None
+        assert w in plugin_check_worker._ORPHANS
+    finally:
+        release.set()
+        w.wait(5000)
+        if w in plugin_check_worker._ORPHANS:
+            plugin_check_worker._ORPHANS.remove(w)

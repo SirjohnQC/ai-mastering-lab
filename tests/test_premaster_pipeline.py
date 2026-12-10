@@ -301,7 +301,7 @@ def test_cancel_during_premaster_stops_the_song(song, monkeypatch):
 
     def cancelled(config, folder, target_dir, **kw):
         stop.set()
-        return {}, {'enabled': True, 'mode': 'none', 'error': '_Stopped: cancelled'}
+        return {}, {'enabled': True, 'mode': 'cancelled'}
 
     mixer = Mixer()
     with pytest.raises(MasteringCancelled):

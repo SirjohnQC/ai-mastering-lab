@@ -2490,15 +2490,34 @@ class AlbumStudioPage(QWidget):
         self._save_title()
         self.backRequested.emit()
 
+    SHUTDOWN_WAIT_MS = 5000
+
+    def _retire(self, worker):
+        """Wait a bounded time for a worker thread; one still running (a pre-master in a hung
+        plugin) is orphaned and kept referenced, never destroyed while it runs (I2)."""
+        if worker is None or not worker.isRunning():
+            return
+        if worker.wait(self.SHUTDOWN_WAIT_MS):
+            return
+        import warnings
+        from .plugin_check_worker import _ORPHANS
+        for name in ('item', 'stage', 'done', 'finished', 'progress', 'completed'):
+            sig = getattr(worker, name, None)
+            try:
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore', RuntimeWarning)
+                    sig.disconnect()
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+        worker.setParent(None)
+        _ORPHANS.append(worker)
+
     def shutdown(self):
         if self._output_worker is not None:
             self._output_worker.stop.set()
-            self._output_worker.wait()
-        if self._busy():
-            if self._worker is not None and self._worker.isRunning():
-                self._worker.cancel()
-                self._worker.wait(5000)
-            if self._intelligence_worker is not None and self._intelligence_worker.isRunning():
-                self._intelligence_worker.wait(5000)
-            if self._recognition_worker is not None and self._recognition_worker.isRunning():
-                self._recognition_worker.wait(5000)
+            self._retire(self._output_worker)
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.cancel()
+            self._retire(self._worker)
+        self._retire(self._intelligence_worker)
+        self._retire(self._recognition_worker)

@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import os
+import subprocess
 import tempfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -28,7 +29,7 @@ from scipy import signal
 from . import calibration_recipes as cr
 from . import premaster_standins as st
 from . import proq4
-from .host import run_host
+from .host import HostStopped, run_host
 from .plugin_calibration import _INVENTORY, _default_host, _load, _resolve_path
 from .premaster_measure import band_threshold_db
 from .premaster_rules import RULES_VERSION, apply_strength
@@ -47,7 +48,9 @@ GAIN = 'gain'                          # level/mute: plain gain, imitates no plu
 DYN_OFFSET_DB = {'notch_dynamic': -3.0, 'deharsh_dynamic': -2.0}
 VOCAL_ROLES = ('lead_vocal', 'backing_vocal')
 PRODS_MIN_HZ = 6000
-HOST_TIMEOUT_S = 600
+# Per host render (ruling R37). A plugin that hangs (licence pop-up, crash dialog) costs this
+# once per run: after its first timeout the rest of the run uses its stand-in.
+HOST_TIMEOUT_S = 180
 # Pro-C 3, Pro-G and Pro-DS declare a 64-sample tail. A tail this short is trimmed (as the
 # calibration renders do); anything longer (reverb, delay) fails the real render.
 MAX_TAIL_S = 0.01
@@ -60,6 +63,14 @@ _SAT_STYLES = ('tape', 'tube', 'softclip')
 # Failures that may not happen next time (low memory, a file locked by a scanner or the DAW):
 # a result carrying one is never cached (Task 8 principle, final review I3).
 TRANSIENT_ERRORS = (MemoryError, OSError)
+
+
+class PremasterStopped(RuntimeError):
+    """The owner cancelled: the render stops between slots, or the host was killed."""
+
+
+def _stopped(stop) -> bool:
+    return stop is not None and stop.is_set()
 
 
 # ---- decisions -> final fixes ---------------------------------------------------
@@ -172,8 +183,10 @@ def eq_standin(y, sr, bands):
 
 # ---- real renders through the host ------------------------------------------------
 class _Ctx:
-    def __init__(self, cal, runner, host, sr, workdir):
+    def __init__(self, cal, runner, host, sr, workdir, stop=None, timed_out=None):
         self.cal, self.runner, self.host, self.sr, self.workdir = cal, runner, host, sr, Path(workdir)
+        self.stop = stop
+        self.timed_out = timed_out if timed_out is not None else set()
 
     def render(self, name, y, sets):
         """One host render of y through plugin `name`; returns (audio, readback list)."""
@@ -184,9 +197,16 @@ class _Ctx:
         src, dst = self.workdir / f'{tag}_in.wav', self.workdir / f'{tag}_out.wav'
         try:
             sf.write(str(src), feed, self.sr, subtype='FLOAT')
-            res = self.runner(self.host, 'render', plugin=_plugin_path(self.cal, name), input_file=src,
-                              output_file=dst, parameter_changes=[(int(i), float(v)) for i, v in sets],
-                              timeout=HOST_TIMEOUT_S)
+            extra = {'stop': self.stop} if self.stop is not None else {}
+            try:
+                res = self.runner(self.host, 'render', plugin=_plugin_path(self.cal, name), input_file=src,
+                                  output_file=dst, parameter_changes=[(int(i), float(v)) for i, v in sets],
+                                  timeout=HOST_TIMEOUT_S, **extra)
+            except HostStopped as exc:
+                raise PremasterStopped('cancelled') from exc
+            except subprocess.TimeoutExpired:
+                self.timed_out.add(name)        # R37: the rest of the run uses its stand-in
+                raise
             tail = int(res.get('tail_samples') or 0)
             if tail < 0 or tail > MAX_TAIL_S * self.sr:
                 raise ValueError(f'{name} declared a tail of {tail} samples')
@@ -328,12 +348,18 @@ def _run_slot(ctx, kind, fixes, y):
     label, real_name, real, standin, standin_for = _SLOTS[kind]
     entry = lambda f: {'id': f['id'], 'action': f['action'], 'params': f['params'], 'plugin': label}
     why = None
-    if real_name and _ready(ctx.cal, real_name):
+    if real_name and _ready(ctx.cal, real_name) and real_name in ctx.timed_out:
+        why = f'{real_name} timed out earlier in this run'      # R37: not tried again
+    elif real_name and _ready(ctx.cal, real_name):
         try:
             out, readbacks = real(ctx, y, fixes)
             _same_shape(out, y, real_name)
             return out, [{**entry(f), 'real': True, 'readback': rb} for f, rb in zip(fixes, readbacks)], []
+        except PremasterStopped:
+            raise
         except Exception as exc:
+            if _stopped(ctx.stop):
+                raise PremasterStopped('cancelled') from exc
             why = f'{type(exc).__name__}: {exc}'
     transient = False
 
@@ -365,9 +391,12 @@ def _run_slot(ctx, kind, fixes, y):
             [failure(f, skipped[f['id']]) for f in fixes if f['id'] in skipped])
 
 
-def render_stem(source, out, fixes, *, root, runner=run_host, host=None, calibration=None) -> dict:
+def render_stem(source, out, fixes, *, root, runner=run_host, host=None, calibration=None, stop=None,
+                timed_out=None) -> dict:
     """Print one stem through its fixes. Returns {'out', 'applied', 'failed'}; raises if the
-    print would not keep the source's frames, sample rate and channels."""
+    print would not keep the source's frames, sample rate and channels, and PremasterStopped
+    when `stop` is set (checked between slots; a running host is killed). `timed_out` is the
+    run's set of plugins that already timed out: they go straight to their stand-in."""
     source, out = Path(source).resolve(), Path(out).resolve()
     if out == source:
         raise ValueError('The pre-master print must not overwrite its source')
@@ -397,10 +426,14 @@ def render_stem(source, out, fixes, *, root, runner=run_host, host=None, calibra
             failed.append({'id': f.get('id'), 'reason': f'{type(exc).__name__}: {exc}'})
     y = x
     with tempfile.TemporaryDirectory(prefix='premaster_', ignore_cleanup_errors=True) as wd:
-        ctx = _Ctx(cal, runner, host, int(sr), wd)
+        ctx = _Ctx(cal, runner, host, int(sr), wd, stop=stop, timed_out=timed_out)
         for kind, group in _plan_slots(ready_fixes, cal):
+            if _stopped(stop):
+                raise PremasterStopped('cancelled')
             y, ok, bad = _run_slot(ctx, kind, group, y)
             applied += ok; failed += bad
+    if _stopped(stop):
+        raise PremasterStopped('cancelled')
     _same_shape(y, x, 'pre-master chain')
     out.parent.mkdir(parents=True, exist_ok=True)
     partial = out.with_name(f'.{out.stem}.{uuid.uuid4().hex[:8]}.partial.wav')
@@ -471,9 +504,13 @@ def uncacheable(entries) -> bool:
     return any(isinstance(e, dict) and ('fallback_reason' in e or e.get('transient')) for e in entries)
 
 
-def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration=None, **kw) -> dict:
+def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration=None, stop=None,
+               timed_out=None, **kw) -> dict:
     """Render every stem's print in parallel; {stem: result}. A stem that can't be printed
-    safely is reported `untouched` with its source as `out`; it never fails the song."""
+    safely is reported `untouched` with its source as `out`; it never fails the song. Once
+    `stop` is set, queued and running stems come back untouched with reason 'cancelled'.
+    Pass the same `timed_out` set to every call of one run (ruling R37)."""
+    timed_out = timed_out if timed_out is not None else set()
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     cal = calibration if calibration is not None else _load(root)
@@ -491,11 +528,15 @@ def render_all(stems: dict, plan: dict, out_dir, *, workers=4, root, calibration
 
     def one(name):
         src, out, fixes = jobs[name]
+        if _stopped(stop):
+            return _untouched(src, 'cancelled', fixes, transient=True)
         hit = _read_cached(out)
         if hit is not None:
             return {'out': str(out), **hit, 'cached': True}
         try:
-            res = render_stem(src, out, fixes, root=root, calibration=cal, **kw)
+            res = render_stem(src, out, fixes, root=root, calibration=cal, stop=stop, timed_out=timed_out, **kw)
+        except PremasterStopped:
+            return _untouched(src, 'cancelled', fixes, transient=True)
         except Exception as exc:
             # Any stem-level exception: the stem stays untouched this time only (I3).
             return _untouched(src, f'{type(exc).__name__}: {exc}', fixes, transient=True)
