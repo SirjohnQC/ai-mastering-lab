@@ -31,7 +31,7 @@ def by(cs, action, hz=None):
 
 class PremasterRulesTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(RULES_VERSION, 'premaster-rules-v2')
+        self.assertEqual(RULES_VERSION, 'premaster-rules-v3')
 
     def test_lead_vocal(self):
         cs = cands('0 Lead Vocals')
@@ -153,6 +153,26 @@ class PremasterRulesTest(unittest.TestCase):
         self.assertEqual(apply_strength(c, 1.0)['params']['gain_db'], 1.5)
         sat = by(cands('0 Lead Vocals'), 'saturation')[0]
         self.assertAlmostEqual(apply_strength(sat, 0.5)['params']['mix'], 0.06)
+
+    def test_hermes_never_weakens_a_notch_below_its_rule_depth(self):
+        # Ruling R35 (final review I1): Hermes may switch a notch off, never weaken it.
+        bv = by(cands('1 Backing Vocals'), 'notch')
+        self.assertTrue(bv)
+        for c in bv:
+            full = c['params']['gain_db']
+            self.assertEqual(c['strength_range'], [abs(full), abs(full)])
+            for s in (0.25, 0.5, 0.75, 1.0):
+                self.assertEqual(apply_strength(c, s)['params']['gain_db'], full)
+        lead = by(cands('0 Lead Vocals'), 'notch_dynamic')
+        self.assertTrue(lead)
+        for c in lead:
+            self.assertEqual(c['strength_range'], [3.0, 4])
+            got = {s: apply_strength(c, s)['params']['range_db'] for s in (0.25, 0.5, 0.75, 1.0)}
+            self.assertEqual(got, {0.25: -3.0, 0.5: -3.0, 0.75: -3.0, 1.0: -4})
+            self.assertEqual(apply_strength(c, 0.25)['params']['threshold_db'], c['params']['threshold_db'])
+        # Non-notch families still scale.
+        bell = by(cands('0 Lead Vocals'), 'bell', 3500)[0]
+        self.assertAlmostEqual(apply_strength(bell, 0.25)['params']['gain_db'], 0.375)
 
     def test_open_questions(self):
         cs = []

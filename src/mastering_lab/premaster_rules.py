@@ -5,7 +5,7 @@ import copy
 
 from .premaster_measure import band_threshold_db
 
-RULES_VERSION = 'premaster-rules-v2'
+RULES_VERSION = 'premaster-rules-v3'
 
 PRO_Q = 'FabFilter Pro-Q 4'
 SATURN = 'FabFilter Saturn 2'
@@ -16,6 +16,10 @@ DAMP, CLAMP, DROP_BELOW = 0.7, 2.5, 0.25
 RING_MIN_PROMINENCE = 11.0
 MAX_NOTCHES = 4
 MUTE_BELOW_PEAK_DB = -50.0
+# Ruling R35: Hermes may switch a notch off but never weaken it below its rule depth. A static
+# notch stays at its rule gain (spec: -2..-2.5 dB); a dynamic notch's range never goes above
+# -3 dB (the rule range is -4). Below that the judge's 1 dB need (R33) is out of reach.
+DYN_NOTCH_FLOOR_DB = 3.0
 
 # role -> (factor on lowest real band, min hz, max hz). Factors are tuned so
 # the Sunrise measurements land on the cuts heard in the spike.
@@ -130,6 +134,11 @@ class _Builder:
 
 
 def _default_range(action, params):
+    if action == 'notch':                       # R35: not scaled
+        return [abs(params['gain_db']), abs(params['gain_db'])]
+    if action == 'notch_dynamic':               # R35: -3 dB floor
+        full = abs(params['range_db'])
+        return [min(DYN_NOTCH_FLOOR_DB, full), full]
     for key in ('gain_db', 'range_db', 'depth_db', 'mix', 'blend'):
         if key in params:
             return [0, abs(params[key])]
@@ -215,8 +224,21 @@ _SCALED = ('gain_db', 'range_db', 'depth_db', 'mix', 'blend')
 
 
 def apply_strength(candidate: dict, strength: float) -> dict:
-    """Scale a candidate's move by `strength` (0.25..1.0); never below strength_range[0]."""
+    """Scale a candidate's move by `strength` (0.25..1.0); never below strength_range[0].
+
+    Notches (R35) are not scaled like the other families: a static notch keeps its rule gain,
+    a dynamic notch's range is scaled but never above -3 dB. Hermes may only switch them off."""
     c = copy.deepcopy(candidate)
+    c['strength'] = strength
+    if c['action'] == 'notch':
+        return c
+    if c['action'] == 'notch_dynamic':
+        full = c['params'].get('range_db')
+        if full is not None:
+            floor = min(DYN_NOTCH_FLOOR_DB, abs(full))
+            mag = min(max(abs(full) * strength, floor), abs(full))
+            c['params']['range_db'] = round(-mag, 4)
+        return c
     lo, hi = c['strength_range']
     for k in _SCALED:
         if k in c['params'] and c['params'][k] is not None:
