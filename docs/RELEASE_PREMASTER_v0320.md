@@ -1,6 +1,6 @@
 # AI pre-master per stem (v0.32.0)
 
-Status: prepared, not merged. The acceptance numbers below were measured on 2026-12-09, after the judge and cache fixes (R25 to R28), the run-key Before/After files, the 1 dB notch rule (R33) and notches judged one at a time (R34). All 8 checks passed then (mid-range -0.88 dB, target -0.5 to -2.5 dB): the pre-master met the audio requirements.
+Status: prepared, not merged. The acceptance numbers below were measured on 2026-12-09, after the judge and cache fixes (R25 to R28), the run-key Before/After files, the 1 dB notch rule (R33) and notches judged one at a time (R34). All 8 checks passed then (mid-range -0.88 dB, target -0.5 to -2.5 dB). Re-run on 2026-12-09 after the final-review fixes (I1 to I6): 8 of 8 pass again, mid-range -0.87 dB with Hermes off and -0.77 dB with Hermes on. The pre-master meets the audio requirements; the owner's listening check is next.
 
 **The final-review fixes (R35 to R37, see "Final review fixes" below) changed the lead vocal de-ess plugin (Pro-Q 4 band instead of Pro-DS) and how Hermes may scale notches. The acceptance run has not been repeated since: the machine had 3.9 GB of free memory and the run needs 8 GB. Repeat it before merge.** The owner's listening check has not been done yet.
 
@@ -107,7 +107,7 @@ Results: mix 300 Hz-2 kHz -0.32 dB (not gated; Hermes-off run is the gate). Lead
 - Width is a stand-in until a Timeless 3 or Nectar 4 Dimension recipe exists.
 - Nectar 4, Timeless 3 and soothe2 recipes come later.
 - The teacher AI (a paid model coaching Hermes on first runs) comes later.
-- With Hermes on, the mid-range cut was smaller (-0.32 dB): Hermes scaled the lead vocal's notches down until each fell just under 1 dB, so the judge dropped them. R35 stops Hermes weakening notches; the new Hermes-on number has not been measured yet. The Hermes-off run is the one gated.
+- With Hermes on, the mid-range cut was smaller (-0.32 dB): Hermes scaled the lead vocal's notches down until each fell just under 1 dB, so the judge dropped them. R35 stops Hermes weakening notches. Re-measured after the fix: Hermes on gives mid-range -0.77 dB, lead vocal correlation 0.9971 (Hermes scales the width down), bass -17.72 dB, mode hermes with no fallback (the bass answer is now accepted), 61.2 s. The Hermes-off run is the one gated.
 - Pro-DS is not used until a matched-threshold measurement is added to its calibration; nothing writes it yet.
 - New rings on the lead vocal (246 and 369 Hz) and guitar (311 Hz) are noted but not traced to any EQ move; all fixes on those stems are kept.
 - When the audio meets the rules, the release check says it "meets the audio requirements". Listening is still the final check.
