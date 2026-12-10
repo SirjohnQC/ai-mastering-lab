@@ -305,3 +305,30 @@ def test_finding_past_the_cap_is_not_added(tmp_path, monkeypatch):
     prepared, report = _run(song)
     art = report['stems']['Lead Vocals']['artifacts']
     assert art['reverted'] is False and art['added'] == []
+
+
+def test_standin_high_cut_and_compress_make_no_clicks(tmp_path):
+    # R7: a bass-like source (low content, a little broadband bleed) through the stand-in
+    # chain 1 kHz high cut + compressor: the print has no clicks.
+    from scipy import signal
+    from mastering_lab import premaster_render
+    n = int(SR * SECONDS)
+    t = np.arange(n) / SR
+    rng = np.random.default_rng(7)
+    sos = signal.butter(2, [30, 300], 'bandpass', fs=SR, output='sos')
+    bass = signal.sosfilt(sos, rng.standard_normal(n)) * 0.5 * (0.5 + 0.5 * np.abs(np.sin(2 * np.pi * 1.5 * t)))
+    bass = bass + 0.01 * rng.standard_normal(n)
+    src = tmp_path / 'Bass.wav'
+    sf.write(str(src), np.column_stack([bass, bass]).astype('float32'), SR, subtype='FLOAT')
+    base = {'stem': 'Bass', 'role': 'bass', 'plugin': 'x', 'evidence': {}, 'severity': 'info',
+            'default': True, 'strength_range': [1, 1], 'why_en': '', 'why_fr': '', 'code': 'c'}
+    fixes = [{**base, 'id': 'Bass:high_cut:1', 'action': 'high_cut', 'family': 'cut',
+              'plugin': premaster_render.PRO_Q, 'params': {'hz': 1000, 'slope': 24}},
+             {**base, 'id': 'Bass:compress:1', 'action': 'compress', 'family': 'dynamics',
+              'plugin': premaster_render.PRO_C, 'params': {'threshold_rel_db': 1, 'ratio': 2}}]
+    root = tmp_path / 'root'
+    root.mkdir()
+    res = premaster_render.render_stem(src, tmp_path / 'print.wav', fixes, root=root, runner=fake_runner)
+    assert {a['action'] for a in res['applied']} == {'high_cut', 'compress'}
+    y, sr = sf.read(res['out'], always_2d=True)
+    assert artifact_sweep.find_clicks(y, sr, {'click_max_findings': 1000}) == []

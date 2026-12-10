@@ -18,6 +18,7 @@ from scipy import signal
 from .saturation_curves import _shape   # == album_saturation_preview._shape
 
 ACTIVE_FLOOR_DB = -40.0
+COMP_KNEE_DB = 6.0                # compressor soft knee, full width (R7)
 _SPIKE_RATE = 48000
 
 
@@ -50,10 +51,19 @@ def envelope(x, rate, att_ms, rel_ms):
 
 
 def compress(x, rate, threshold_db, ratio, attack_ms=15, release_ms=150):
-    """Hard-knee feed-forward compressor; returns (y, max_gr_db) with max_gr_db <= 0."""
+    """Soft-knee feed-forward compressor; returns (y, max_gr_db) with max_gr_db <= 0.
+
+    The gain is smoothed in dB with a one-pole filter (as expand()): the envelope moves in
+    64-sample blocks, and unsmoothed gain steps read as clicks once a high cut removes the
+    stem's own highs (ruling R7)."""
     x = np.asarray(x, dtype='float64')
     env_db = _db(envelope(x, rate, attack_ms, release_ms) + 1e-9)
-    gr = -np.maximum(env_db - threshold_db, 0) * (1 - 1 / ratio)
+    over = env_db - threshold_db
+    half = COMP_KNEE_DB / 2
+    above = np.where(over >= half, over, np.where(over > -half, (over + half) ** 2 / (2 * COMP_KNEE_DB), 0.0))
+    gr = -above * (1 - 1 / ratio)
+    k = 0.995 ** (_SPIKE_RATE / rate)          # the spike's 0.995 at 48 kHz, as expand()
+    gr = signal.lfilter([1 - k], [1, -k], gr)
     return x * (10 ** (gr / 20))[:, None], float(gr.min()) if gr.size else 0.0
 
 

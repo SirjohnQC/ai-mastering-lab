@@ -35,11 +35,10 @@ def real_modules(monkeypatch):
             importlib.import_module(name)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture()
 def no_sweep(monkeypatch):
-    """The artifact sweep (v0.33.0) has its own tests in test_premaster_sweep.py. Here it finds
-    nothing, so these tests keep checking the judge, the renders and the cache alone (on the
-    stand-ins the bass print's compressor + high cut reads as clicks and would be reverted)."""
+    """The artifact sweep (v0.33.0) finds nothing: for tests that count the judge's drops or
+    fixes exactly. The sweep has its own tests in test_premaster_sweep.py."""
     from mastering_lab import artifact_sweep
     monkeypatch.setattr(artifact_sweep, 'sweep_stem',
                         lambda path, settings, **kw: {'findings': [], 'error': None})
@@ -152,6 +151,17 @@ def test_full_run_prints_every_stem_aligned(song):
     json.dumps(report)      # stored on the result: must be JSON-safe
 
 
+def test_stand_in_bass_print_is_not_reverted_by_the_sweep(song):
+    # R7: the stand-in compressor after the 1 kHz high cut no longer makes gain steps that the
+    # sweep reads as clicks, so the Bass print is kept.
+    prepared, report = _run(song)
+    assert report['mode'] == 'full', report.get('error')
+    bass = report['stems']['Bass']
+    assert bass['artifacts']['reverted'] is False and bass['artifacts']['added'] == []
+    assert {a['action'] for a in bass['applied']} >= {'high_cut', 'compress'}
+    assert _index(song, 'Bass') in prepared
+
+
 def test_before_after_are_loudness_matched_and_peak_safe(song):
     import pyloudnorm as pyln
     _, report = _run(song)
@@ -253,6 +263,7 @@ def test_drop_fixes_removes_one_notch_by_id_and_other_families_whole():
     assert [f['id'] for f in out['T']] == ['T:notch:1']
 
 
+@pytest.mark.usefixtures('no_sweep')
 def test_judge_drop_rerenders_without_only_the_dropped_notch(song, monkeypatch):
     seen = {}
 
@@ -281,6 +292,7 @@ def test_judge_drop_rerenders_without_only_the_dropped_notch(song, monkeypatch):
     assert checked
 
 
+@pytest.mark.usefixtures('no_sweep')
 def test_judge_drop_rerenders_without_dropped_family(song, monkeypatch):
     def judge(before, after, fixes):
         fams = list(dict.fromkeys(f['family'] for f in fixes))
