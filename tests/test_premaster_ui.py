@@ -301,3 +301,15 @@ def test_song_card_premaster_modes(album, tmp_path, monkeypatch):
     monkeypatch.setattr(album_studio_ui, 'get_language', lambda: 'fr')
     fr = album._premaster_card_text(_produced(tmp_path, hermes))[0]
     assert fr == 'Pré-master : 2 corrections sur 1 stems · Hermes a décidé · 1 substituts'
+
+
+def test_what_was_done_lists_a_dropped_notch_with_its_hz():
+    rep = sample_report()
+    rep['stems']['Bass']['dropped'] = [{'family': 'notch', 'id': 'B:notch:2', 'hz': 1482.0,
+                                        'reason_en': 'The ring at 1482 Hz only fell 0.8 dB (needs 1 dB).',
+                                        'reason_fr': 'La resonance a 1482 Hz ...'}]
+    items = what_was_done({'album_premaster': rep, 'album_selected_candidate': 'balanced'})
+    en = [e for _, e in items]
+    fr = [f for f, _ in items]
+    assert 'Tried, not kept: Bass notch 1482 Hz (The ring at 1482 Hz only fell 0.8 dB (needs 1 dB).)' in en
+    assert any(f.startswith('Essayé, pas gardé : Bass creux 1482 Hz') for f in fr)

@@ -106,8 +106,16 @@ def _load_settings(root) -> dict:
         return copy.deepcopy(DEFAULT_SETTINGS)
 
 
-def _drop_families(plan, dropped):
-    return {s: [f for f in fs if f['family'] not in dropped.get(s, ())] for s, fs in plan.items()}
+def _drop_fixes(plan, dropped):
+    """dropped: {stem: [judge drop entry]}. An entry with an 'id' (a notch, R34) removes that
+    fix only; one without removes its whole family."""
+    out = {}
+    for s, fs in plan.items():
+        entries = dropped.get(s) or []
+        ids = {d['id'] for d in entries if d.get('id')}
+        fams = {d['family'] for d in entries if not d.get('id')}
+        out[s] = [f for f in fs if f.get('id') not in ids and f['family'] not in fams]
+    return out
 
 
 def _safe(plan):
@@ -343,7 +351,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     index = _fixes_index(plan)
     results = render_all(sources, plan, out_dir, **render_kw)
 
-    # ---- per-stem judge: drop families that didn't do their job, re-render once ----
+    # ---- per-stem judge: drop families (notches one by one, R34), re-render once ----
     _check_stop(stop)
     dropped = {}
     judged = {}
@@ -367,10 +375,10 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
         verdict = judge_stem(before, after, applied_fixes)
         judged[n] = verdict
         if verdict['drop']:
-            dropped[n] = [d['family'] for d in verdict['drop']]
+            dropped[n] = verdict['drop']
     if dropped:
         _say(progress, f'{folder.name}: pre-master, re-rendering {len(dropped)} stem(s) without dropped fixes')
-        plan = _drop_families(plan, dropped)
+        plan = _drop_fixes(plan, dropped)
         # Full stem dict keeps each print's stem-<index> name; stems not re-planned come back
         # 'no fixes' at no cost and are ignored here.
         again = render_all(sources, {n: plan[n] for n in dropped if n in plan}, out_dir, **render_kw)

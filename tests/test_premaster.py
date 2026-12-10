@@ -225,6 +225,44 @@ def test_hermes_off_uses_rule_defaults(song):
     assert all(s['hermes_reasons'] == {} for s in report['stems'].values())
 
 
+def test_drop_fixes_removes_one_notch_by_id_and_other_families_whole():
+    plan = {'S': [{'id': 'S:notch:1', 'family': 'notch'}, {'id': 'S:notch:2', 'family': 'notch'},
+                  {'id': 'S:bell:1', 'family': 'tone'}, {'id': 'S:low_cut:1', 'family': 'cut'}],
+            'T': [{'id': 'T:notch:1', 'family': 'notch'}]}
+    out = premaster._drop_fixes(plan, {'S': [{'family': 'notch', 'id': 'S:notch:2', 'hz': 560.0},
+                                             {'family': 'tone'}]})
+    assert [f['id'] for f in out['S']] == ['S:notch:1', 'S:low_cut:1']
+    assert [f['id'] for f in out['T']] == ['T:notch:1']
+
+
+def test_judge_drop_rerenders_without_only_the_dropped_notch(song, monkeypatch):
+    seen = {}
+
+    def judge(before, after, fixes):
+        notches = [f for f in fixes if f['family'] == 'notch']
+        fams = list(dict.fromkeys(f['family'] for f in fixes))
+        if len(notches) < 2:
+            return {'keep': fams, 'drop': [], 'notes': []}
+        bad = notches[-1]
+        seen[bad['id']] = [f['id'] for f in notches[:-1]]
+        return {'keep': fams, 'notes': [],
+                'drop': [{'family': 'notch', 'id': bad['id'], 'hz': float(bad['params']['hz']),
+                          'reason_en': 'weak', 'reason_fr': 'faible'}]}
+    monkeypatch.setattr(premaster, 'judge_stem', judge)
+    _, report = _run(song)
+    assert report['mode'] == 'full', report.get('error')
+    assert seen, 'the fixture song needs a stem with two notches'
+    checked = 0
+    for name, s in report['stems'].items():
+        ids = [a['id'] for a in s['applied']]
+        for bad, others in seen.items():
+            if bad.rsplit(':', 2)[0] == name:
+                assert bad not in ids and all(o in ids for o in others), (bad, ids)
+                assert [d['id'] for d in s['dropped']] == [bad]
+                checked += 1
+    assert checked
+
+
 def test_judge_drop_rerenders_without_dropped_family(song, monkeypatch):
     def judge(before, after, fixes):
         fams = list(dict.fromkeys(f['family'] for f in fixes))

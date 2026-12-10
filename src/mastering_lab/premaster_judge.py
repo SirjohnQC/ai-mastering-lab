@@ -13,7 +13,7 @@ from scipy import signal
 from .premaster_measure import CENTRES
 
 # ---- thresholds (recorded in the report) ----------------------------------------
-JUDGE_VERSION = 'judge-v4'       # R25-R28, R33: a notch does its job if its ring falls >= 1 dB
+JUDGE_VERSION = 'judge-v5'       # R25-R28, R33, R34: notches judged one at a time
 NOTCH_MIN_FALL_DB = 1.0          # R33: the ring's level at the notch centre (vs broadband) must
                                  # fall this much, static or dynamic (replaces R16/R26 shares)
 LOW_CUT_MIN_FALL_DB = 3.0        # energy below LOW_CUT_BELOW x the cutoff must fall this much
@@ -176,13 +176,29 @@ def _check_width(before, after):
     return None
 
 
+def _notch_key(f):
+    return f.get('id') or f"notch@{float(f['params']['hz']):g}"
+
+
+def _nearest_spanning_notch(fixes, hz):
+    """R34: of the notches spanning a new ring (+-1/2 octave), the one centred nearest it."""
+    spanning = [f for f in fixes if _family(f) == 'notch' and _spans(f, hz)]
+    if not spanning:
+        return None
+    return min(spanning, key=lambda f: abs(np.log2(float(hz) / float(f['params']['hz']))))
+
+
 def judge_stem(before: dict, after: dict, fixes: list) -> dict:
-    """{'keep': [family], 'drop': [{'family', 'reason_en', 'reason_fr'}]} for the fixes applied."""
+    """{'keep': [family], 'drop': [{'family', 'reason_en', 'reason_fr'}], 'notes'} for the fixes
+    applied. Notches are judged one at a time (R34): each dropped notch has its own entry with
+    its fix 'id' and 'hz'; 'notch' stays in keep while any notch is kept. Other families are
+    judged as a whole (spec §7)."""
     families = list(dict.fromkeys(_family(f) for f in fixes))
-    reasons = {}
+    notches = [f for f in fixes if _family(f) == 'notch']
+    reasons, notch_reasons = {}, {}
     for f in fixes:
         fam = _family(f)
-        if fam in reasons:
+        if fam != 'notch' and fam in reasons:
             continue
         try:
             if fam == 'notch':
@@ -193,20 +209,27 @@ def judge_stem(before: dict, after: dict, fixes: list) -> dict:
                 why = None
         except (KeyError, TypeError, ValueError):
             why = None            # unmeasurable: the judge looks for harm, not proof
-        if why:
+        if why and fam == 'notch':
+            notch_reasons.setdefault(_notch_key(f), why)
+        elif why:
             reasons[fam] = why
     notes = []
     # R25: a new ring is blamed only on the EQ families centred near it (corrective included);
-    # saturation, dynamics and width are never blamed for a ring.
+    # saturation, dynamics and width are never blamed for a ring. R34: of the notches, only
+    # the one centred nearest the ring is blamed.
     for hz, prom in _new_rings(before, after):
         why = (f'A new ring appeared at {hz:g} Hz ({prom:g} dB).',
                f'Une nouvelle resonance est apparue a {hz:g} Hz ({prom:g} dB).')
-        blamed = list(dict.fromkeys(_family(f) for f in fixes if _spans(f, hz)))
-        if not blamed:
+        blamed = list(dict.fromkeys(_family(f) for f in fixes
+                                    if _family(f) != 'notch' and _spans(f, hz)))
+        notch = _nearest_spanning_notch(fixes, hz)
+        if not blamed and notch is None:
             notes.append(f'A new ring at {hz:g} Hz ({prom:g} dB) matches no EQ move within '
                          f'1/2 octave; all fixes kept.')
         for fam in blamed:
             reasons.setdefault(fam, why)
+        if notch is not None:
+            notch_reasons.setdefault(_notch_key(notch), why)
     clip = _clips(before, after)
     width = _check_width(before, after) if 'width' in families else None
     for fam in families:
@@ -216,10 +239,24 @@ def judge_stem(before: dict, after: dict, fixes: list) -> dict:
             reasons[fam] = width
         elif clip and fam != 'level':
             reasons[fam] = clip
-    return {'keep': [f for f in families if f not in reasons],
-            'drop': [{'family': f, 'reason_en': reasons[f][0], 'reason_fr': reasons[f][1]}
-                     for f in families if f in reasons],
-            'notes': notes}
+    drop = []
+    for fam in families:
+        if fam == 'notch':
+            seen = set()
+            for f in notches:
+                key = _notch_key(f)
+                if key in notch_reasons and key not in seen:
+                    seen.add(key)
+                    r = notch_reasons[key]
+                    drop.append({'family': 'notch', 'id': f.get('id'),
+                                 'hz': float(f['params']['hz']),
+                                 'reason_en': r[0], 'reason_fr': r[1]})
+        elif fam in reasons:
+            drop.append({'family': fam, 'reason_en': reasons[fam][0], 'reason_fr': reasons[fam][1]})
+    notch_left = any(_notch_key(f) not in notch_reasons for f in notches)
+    return {'keep': [f for f in families
+                     if (notch_left if f == 'notch' else f not in reasons)],
+            'drop': drop, 'notes': notes}
 
 
 def mono_fold_loss(path) -> dict:
@@ -318,6 +355,7 @@ def judge_mix(before_wav, after_wav, settings, *, before_parts=None, after_parts
 def stem_thresholds() -> dict:
     return {'notch_min_fall_db': NOTCH_MIN_FALL_DB,
             'notch_need_db': f'static and dynamic: ring falls >= {NOTCH_MIN_FALL_DB:g} dB',
+            'notch_judged': 'one at a time; a harm ring blames only the nearest spanning notch (R34)',
             'notch_measure': ('level at the notch centre (hz +- 1/24 octave, 1.5 Hz bins) '
                               'minus broadband level'),
             'low_cut_min_fall_db': LOW_CUT_MIN_FALL_DB, 'low_cut_below_share': LOW_CUT_BELOW,

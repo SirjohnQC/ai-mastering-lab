@@ -209,8 +209,10 @@ def premaster_done(report) -> list[tuple[str, str]]:
             fam = str(d.get('family') or '')
             r_fr = d.get('reason_fr') or d.get('reason_en') or ''
             r_en = d.get('reason_en') or d.get('reason_fr') or ''
-            items.append((f'Essayé, pas gardé : {stem} {_FAMILY_FR.get(fam, fam)} ({r_fr})',
-                          f'Tried, not kept: {stem} {fam} ({r_en})'))
+            hz = d.get('hz')
+            at = f' {float(hz):g} Hz' if isinstance(hz, (int, float)) else ''   # R34: one notch
+            items.append((f'Essayé, pas gardé : {stem} {_FAMILY_FR.get(fam, fam)}{at} ({r_fr})',
+                          f'Tried, not kept: {stem} {fam}{at} ({r_en})'))
     hermes = rep.get('hermes') if isinstance(rep.get('hermes'), dict) else {}
     if hermes.get('mode') == 'fallback':
         why = str(hermes.get('reason') or '?')

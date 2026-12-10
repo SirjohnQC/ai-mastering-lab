@@ -99,7 +99,7 @@ def test_notch_need_rules_are_gone():
     import mastering_lab.premaster_judge as pj
     assert not hasattr(pj, 'notch_need_db') and not hasattr(pj, 'NOTCH_DEPTH_SHARE')
     assert not hasattr(pj, 'DYNAMIC_NOTCH_RANGE_SHARE')
-    assert pj.NOTCH_MIN_FALL_DB == 1.0 and pj.JUDGE_VERSION == 'judge-v4'
+    assert pj.NOTCH_MIN_FALL_DB == 1.0
 
 
 def test_stem_thresholds_record_the_notch_rule():
@@ -110,7 +110,7 @@ def test_stem_thresholds_record_the_notch_rule():
     assert '1/24 octave' in t['notch_measure'] and 'static and dynamic' in t['notch_need_db']
     assert t['low_cut_below_share'] == 0.7 and t['new_resonance_rise_db'] == 3.0
     assert t['ring_span_octaves'] == 0.5
-    assert t['judge_version'] == 'judge-v4'
+    assert t['judge_version'] == 'judge-v5'
 
 
 # ---- cut: energy below the low cut must fall >= 3 dB -----------------------------
@@ -393,3 +393,63 @@ def test_notch_judged_on_notch_probe_when_present():
     after = _measure(probe=_probe(311, -20.5), notch_probe=_probe(311, -32.1))
     res = judge_stem(before, after, [_fix('notch', 'notch', hz=311, gain_db=-2.5, q=8)])
     assert res['keep'] == ['notch']
+
+
+# ---- R34: notches are judged one at a time, not as a family -------------------------------
+def _notch_n(i, hz, **kw):
+    f = _fix('notch_dynamic' if 'range_db' in kw else 'notch', 'notch', hz=hz, q=8, **kw)
+    f['id'] = f'S:notch:{i}'
+    return f
+
+
+def test_four_notches_one_weak_keeps_the_other_three():
+    hzs, falls = [744, 990, 1113, 1482], [2.0, 1.5, 1.2, 0.8]
+    fixes = [_notch_n(i + 1, hz, range_db=-3, threshold_db=-30) for i, hz in enumerate(hzs)]
+    before = _measure(notch_probe={float(h): {'level_rel_db': -20.0, 'prom_db': 8.0} for h in hzs})
+    after = _measure(notch_probe={float(h): {'level_rel_db': -20.0 - d, 'prom_db': 8.0}
+                                  for h, d in zip(hzs, falls)})
+    res = judge_stem(before, after, fixes)
+    assert res['keep'] == ['notch']
+    (d,) = res['drop']
+    assert d['family'] == 'notch' and d['id'] == 'S:notch:4' and d['hz'] == 1482.0
+    assert '1482' in d['reason_en'] and 'needs 1 dB' in d['reason_en'] and d['reason_fr']
+
+
+def test_every_weak_notch_is_listed_and_family_gone_when_all_fail():
+    fixes = [_notch_n(1, 311, gain_db=-2.5), _notch_n(2, 627, gain_db=-2.5)]
+    before = _measure(notch_probe={311.0: {'level_rel_db': -20.0, 'prom_db': 8.0},
+                                   627.0: {'level_rel_db': -20.0, 'prom_db': 8.0}})
+    after = _measure(notch_probe={311.0: {'level_rel_db': -20.5, 'prom_db': 8.0},
+                                  627.0: {'level_rel_db': -20.2, 'prom_db': 8.0}})
+    res = judge_stem(before, after, fixes)
+    assert res['keep'] == []
+    assert [(d['id'], d['hz']) for d in res['drop']] == [('S:notch:1', 311.0), ('S:notch:2', 627.0)]
+
+
+def test_harm_ring_blames_only_the_nearest_spanning_notch():
+    # Ring at 492 Hz: 400 Hz (0.30 oct) and 560 Hz (0.19 oct) both span it; only 560 is blamed.
+    fixes = [_notch_n(1, 400, gain_db=-2.5), _notch_n(2, 560, gain_db=-2.5),
+             _notch_n(3, 1500, gain_db=-2.5)]
+    np_b = {float(h): {'level_rel_db': -20.0, 'prom_db': 8.0} for h in (400, 560, 1500)}
+    np_a = {float(h): {'level_rel_db': -22.0, 'prom_db': 8.0} for h in (400, 560, 1500)}
+    before = _measure(resonances=[], probe={492.0: {'level_rel_db': -30.0, 'prom_db': 6.0}},
+                      notch_probe=np_b)
+    after = _measure(resonances=[[492, 14.6]], probe={492.0: {'level_rel_db': -28.0, 'prom_db': 14.6}},
+                     notch_probe=np_a)
+    res = judge_stem(before, after, fixes)
+    assert res['keep'] == ['notch']
+    (d,) = res['drop']
+    assert d['id'] == 'S:notch:2' and d['hz'] == 560.0 and '492' in d['reason_en']
+
+
+def test_harm_ring_still_blames_a_spanning_bell_as_a_family():
+    fixes = [_fix('bell', 'tone', hz=2500, gain_db=1.5, q=0.7), _notch_n(1, 2000, gain_db=-2.5)]
+    res = _ring_case(fixes, before_prom=6.0)
+    fams = sorted(d['family'] for d in res['drop'])
+    assert fams == ['notch', 'tone']
+    assert [d.get('id') for d in res['drop'] if d['family'] == 'tone'] == [None]
+
+
+def test_judge_version_is_v5():
+    from mastering_lab.premaster_judge import JUDGE_VERSION
+    assert JUDGE_VERSION == 'judge-v5'
