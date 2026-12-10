@@ -14,7 +14,7 @@ from .release_preflight import run_preflight
 from .release_rules import evaluate, release_settings
 from .spectrum_check import scan_spectrum
 
-REPORT_VERSION = 1
+REPORT_VERSION = 2
 _UNSET = object()
 
 

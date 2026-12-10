@@ -8,7 +8,7 @@ from scipy.signal import butter, sosfiltfilt
 
 from .learning_simulate import DEFAULT_SETTINGS
 from .premaster_judge import RING_TOLERANCE
-from .spectrum_check import _clock, _finding, _ranges_text, scan_spectrum
+from .spectrum_check import _clock, _finding, _freq_text, _ranges_text, scan_spectrum
 
 TIME_TOLERANCE_S = 0.05
 DECIMATE = 4
@@ -182,15 +182,10 @@ def _whistle_findings(path) -> list[dict]:
     for w in scan_vocal_whistles(path):
         text = _at_text([[w['start'], w['end']]])
         hz = float(w['hz'])
-        fr = f'Un sifflement de voix vers {_hz(hz, "fr")} à {text}.'
-        en = f'A vocal whistle near {_hz(hz, "en")} at {text}.'
+        fr = f'Un sifflement de voix vers {_freq_text(hz, "fr")} à {text}.'
+        en = f'A vocal whistle near {_freq_text(hz, "en")} at {text}.'
         out.append(_finding('whistle', 'warn', hz, [[w['start'], w['end']]], None, fr, en))
     return out
-
-
-def _hz(hz: float, lang: str) -> str:
-    from .spectrum_check import _freq_text
-    return _freq_text(hz, lang)
 
 
 # ---------------------------------------------------------------- sweep
@@ -217,7 +212,6 @@ def sweep_stem(path, settings: dict, *, others: np.ndarray | None = None,
         scan = scan_spectrum(path, cfg)
         findings = [f for f in scan['findings'] if f['code'] != 'lossy_cutoff']
         data, rate = sf.read(str(path), dtype='float32', always_2d=True)
-        findings += find_clicks(data, rate, cfg)
         findings += find_dropouts(data, others, rate, cfg)
         if vocal:
             findings += _whistle_findings(path)

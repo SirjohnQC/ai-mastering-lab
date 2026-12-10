@@ -202,3 +202,25 @@ def test_settings_section_is_coerced():
     out, problems = coerce_settings(settings)
     assert out['spectrum']['res_prominence_db'] == 12.0
     assert 'spectrum.res_prominence_db' in problems
+
+
+def _tone_noise(seed=3):
+    rng = np.random.default_rng(seed)
+    mono = 10 ** (-18 / 20) * np.sin(2 * np.pi * 220 * T) + 10 ** (-40 / 20) * rng.standard_normal(N) * 0.3
+    return np.stack([mono, mono * 0.98], axis=1)
+
+
+def test_scan_spectrum_reports_click(tmp_path):
+    x = _tone_noise()
+    n = int(0.002 * RATE)
+    shape = 0.5 * np.exp(-np.arange(n) / (0.0005 * RATE))
+    i = int(5.0 * RATE)
+    x[i:i + n, :] += shape[:, None]
+    found = [f for f in scan(_wav(tmp_path, x))['findings'] if f['code'] == 'click']
+    assert len(found) == 1
+    assert found[0]['severity'] == 'warn'
+    assert abs(found[0]['times'][0][0] - 5.0) < 0.02
+
+
+def test_scan_spectrum_clean_master_has_no_click(tmp_path):
+    assert 'click' not in codes(scan(_wav(tmp_path, _tone_noise())))

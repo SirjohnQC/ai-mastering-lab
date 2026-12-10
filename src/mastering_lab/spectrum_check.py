@@ -454,6 +454,9 @@ def scan_spectrum(path: str | Path, spectrum: dict) -> dict:
         hum, hum_freqs = _check_hum(m, cfg, active)
         findings += hum + _check_resonances(m, cfg, active, hum_freqs)
         findings += _check_cutoff(m, cfg) + _check_ultrasonic(m, cfg)
+        from .artifact_sweep import find_clicks  # lazy: artifact_sweep imports this module
+        data, rate = sf.read(str(path), dtype='float32', always_2d=True)
+        findings += find_clicks(data, rate, cfg)
     return {'sample_rate': m['rate'], 'duration_s': round(m['duration_s'], 3), 'findings': findings}
 
 
