@@ -214,9 +214,13 @@ def _applied_entries(res, index):
     return out
 
 
-def _is_deess(entry) -> bool:
+def _is_deess(entry, *, prods_matched=False) -> bool:
+    """A vocal de-ess that passed calibration actually ran (R36): the Pro-Q 4 band or its
+    stand-in, or Pro-DS only when its threshold is matched. Drives the auto de-sizzle skip."""
     if entry.get('action') != 'deharsh_dynamic':
         return False
+    if entry.get('plugin') == PRO_DS and entry.get('real'):
+        return bool(prods_matched)
     if entry.get('plugin') == PRO_DS:
         return True
     try:
@@ -479,6 +483,12 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     fallback_stems = hermes_report.get('fallback_stems') or {}
     hermes_used = hermes_report.get('mode') in ('hermes', 'partial')
     stems_report, deesser = {}, []
+    try:
+        from .plugin_calibration import _load as _load_calibration
+        from .premaster_render import prods_matched
+        matched_ds = prods_matched(_load_calibration(root))
+    except Exception:
+        matched_ds = False
     for n in names:
         res = results.get(n) or {}
         applied = _applied_entries(res, index) if _printed(res) else []
@@ -491,7 +501,7 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
                            'failed': res.get('failed') or [], 'hermes_reasons': reasons}
         if res.get('transient'):
             stems_report[n]['transient'] = True
-        if any(_is_deess(a) for a in applied):
+        if any(_is_deess(a, prods_matched=matched_ds) for a in applied):
             deesser.append(str(sources[n]))
     prepared = {str(i): prints[n] for i, n in enumerate(names) if n in prints}
     report = {

@@ -295,6 +295,18 @@ def test_deesser_stems_lists_sources_with_vocal_deess(song):
     assert report['deesser_stems'] == [str(Path(lead).resolve())]
 
 
+def test_deess_skip_counts_only_a_de_ess_that_passed_calibration():
+    # R36 (final review I6): an unmatched Pro-DS never makes auto de-sizzle skip the vocal.
+    prods = {'action': 'deharsh_dynamic', 'plugin': premaster.PRO_DS, 'real': True, 'params': {'hz': 7000}}
+    assert premaster._is_deess(prods, prods_matched=True)
+    assert not premaster._is_deess(prods, prods_matched=False)
+    band = {'action': 'deharsh_dynamic', 'plugin': premaster.PRO_Q, 'real': True, 'params': {'hz': 7000}}
+    assert premaster._is_deess(band, prods_matched=False)
+    standin = {'action': 'deharsh_dynamic', 'plugin': 'stand-in', 'real': False, 'params': {'hz': 7000}}
+    assert premaster._is_deess(standin, prods_matched=False)
+    assert not premaster._is_deess({**band, 'params': {'hz': 3000}}, prods_matched=False)
+
+
 def test_deesser_stems_empty_when_hermes_declines_deess(song):
     def ask(payload):
         ans = ask_all_yes(payload)

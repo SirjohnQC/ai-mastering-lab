@@ -45,7 +45,7 @@ def _entry(name, version, **extra):
             'reason': '', **extra}
 
 
-def calibration(saturn_ready=False, prods_ready=False):
+def calibration(saturn_ready=False, prods_ready=False, prods_matched=False):
     cal = {
         PQ: _entry(PQ, 'proq4-v1', inspect=PROQ_INSPECT,
                    parameters={nm: i for i, nm in PROQ_NAMES.items() if nm.startswith('Band 1 ')}),
@@ -59,6 +59,8 @@ def calibration(saturn_ready=False, prods_ready=False):
     }
     if not saturn_ready:
         cal[SAT] = {'status': 'needs_attention', 'identity': None, 'reason': 'licence dialog'}
+    if prods_matched:
+        cal[PRODS]['response']['threshold_offset_db'] = -1.0
     if not prods_ready:
         cal[PRODS] = {'status': 'missing', 'identity': None, 'reason': 'not found'}
     return cal
@@ -300,7 +302,7 @@ class SlotTests(Base):
         d = fix('V:deharsh_dynamic:1', 'deharsh_dynamic', {'hz': 7000, 'range_db': -3, 'q': 2, 'threshold_db': None},
                 role='lead_vocal')
         lc = fix('V:low_cut:1', 'low_cut', {'hz': 140, 'slope': 24}, role='lead_vocal')
-        res = self.render([d, lc], cal=calibration(prods_ready=True))
+        res = self.render([d, lc], cal=calibration(prods_ready=True, prods_matched=True))
         self.assertEqual([c['plugin'] for c in self.host.calls], [PQ, PRODS])
         self.assertEqual(sum(PROQ_NAMES[i].endswith(' Used') for i, _ in self.host.calls[0]['sets']), 1)
         self.assertEqual({a['id']: a['plugin'] for a in res['applied']}, {lc['id']: PQ, d['id']: PRODS})
@@ -308,6 +310,18 @@ class SlotTests(Base):
         res = self.render([d, lc])
         self.assertEqual([c['plugin'] for c in self.host.calls], [PQ])
         self.assertEqual({a['plugin'] for a in res['applied']}, {PQ})
+
+    def test_vocal_deess_stays_on_proq_until_prods_threshold_is_matched(self):
+        # R36 (final review I6): Pro-DS passed calibration but carries no matched threshold.
+        d = fix('V:deharsh_dynamic:1', 'deharsh_dynamic', {'hz': 7000, 'range_db': -3, 'q': 2, 'threshold_db': None},
+                role='lead_vocal')
+        lc = fix('V:low_cut:1', 'low_cut', {'hz': 140, 'slope': 24}, role='lead_vocal')
+        res = self.render([d, lc], cal=calibration(prods_ready=True))
+        self.assertEqual([c['plugin'] for c in self.host.calls], [PQ])
+        self.assertEqual({a['id']: a['plugin'] for a in res['applied']}, {lc['id']: PQ, d['id']: PQ})
+        self.assertFalse(pr.prods_matched(calibration(prods_ready=True)))
+        self.assertTrue(pr.prods_matched(calibration(prods_ready=True, prods_matched=True)))
+        self.assertFalse(pr.prods_matched(calibration(prods_matched=True)))     # not ready
 
     def test_width_and_level_always_standins(self):
         w = fix('V:width:1', 'width', {'blend': 0.18}, role='lead_vocal')

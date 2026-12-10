@@ -106,6 +106,15 @@ def _ready(cal, name) -> bool:
     return want is None or e.get('version', '') == want
 
 
+def prods_matched(cal) -> bool:
+    """Pro-DS is used for the vocal de-ess only once it passed calibration AND carries a
+    threshold matched to the Pro-Q 4 band (R36); until then the Pro-Q 4 dynamic band does it."""
+    if not _ready(cal, PRO_DS):
+        return False
+    off = ((cal or {}).get(PRO_DS, {}).get('response') or {}).get('threshold_offset_db')
+    return isinstance(off, (int, float)) and math.isfinite(off)
+
+
 _inventory_names = None
 
 
@@ -327,7 +336,7 @@ def _plan_slots(fixes, cal):
             return f.get('role') in VOCAL_ROLES and float(f['params']['hz']) >= PRODS_MIN_HZ
         except (KeyError, TypeError, ValueError):
             return False
-    deess = [f for f in by_family['deharsh'] if _ready(cal, PRO_DS) and to_prods(f)]
+    deess = [f for f in by_family['deharsh'] if prods_matched(cal) and to_prods(f)]
     eq = [f for fam in EQ_FAMILIES for f in by_family[fam] if not any(f is d for d in deess)]
     slots = [('level', [f]) for f in by_family['level']]
     if eq:

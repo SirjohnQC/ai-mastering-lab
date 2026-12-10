@@ -216,11 +216,21 @@ class RecipeTests(unittest.TestCase):
         ref = cr.prods_reference_db(7000, -3, 2)
         self.assertLess(ref, -0.3)
         cal = {'parameters': idx, 'maps': {'ok': True},
-               'response': {'range_db': [1.0, 3.0, 6.0], 'reduction_db': [ref, 2 * ref, 4 * ref]}}
+               'response': {'range_db': [1.0, 3.0, 6.0], 'reduction_db': [ref, 2 * ref, 4 * ref],
+                            'threshold_offset_db': 0.0}}
         sets = dict(cr.PRODS_RECIPE.settings_for(
             {'hz': 7000, 'range_db': -3, 'q': 2, 'threshold_db': -35.0}, cal))
         self.assertAlmostEqual(sets[idx['Range']], 1 / 24, places=4)
         self.assertAlmostEqual(sets[idx['Threshold']], 25 / 60)
+        # R36: the matched offset moves the Pro-Q band threshold to Pro-DS's detector.
+        cal['response']['threshold_offset_db'] = -6.0
+        sets = dict(cr.PRODS_RECIPE.settings_for(
+            {'hz': 7000, 'range_db': -3, 'q': 2, 'threshold_db': -35.0}, cal))
+        self.assertAlmostEqual(sets[idx['Threshold']], cr.prods_threshold_normalized(-41.0))
+        # No matched threshold: Pro-DS is never set from the Pro-Q band threshold (fails closed).
+        del cal['response']['threshold_offset_db']
+        with self.assertRaises(ValueError):
+            cr.PRODS_RECIPE.settings_for({'hz': 7000, 'range_db': -3, 'q': 2, 'threshold_db': -35.0}, cal)
         self.assertEqual(sets[idx['Mode']], 0.0)
         self.assertAlmostEqual(2000 * 10 ** sets[idx['High-Pass Frequency']], 5465, delta=30)
         with self.assertRaises(ValueError):

@@ -546,7 +546,12 @@ def _prods_settings(action, calibration):
     resp, hz, q = calibration['response'], float(action['hz']), float(action.get('q', 2))
     target = prods_reference_db(hz, action['range_db'], q)
     rng = _match([0.0] + list(resp['range_db']), [0.0] + list(resp['reduction_db']), target)
-    v = _prods_values(_need_threshold(action), rng, hz, q)
+    # R36: Pro-DS's Single Vocal detector differs from the Pro-Q band's; only a matched offset
+    # may carry the band threshold over. Without one, fail closed (the slot uses the stand-in).
+    off = resp.get('threshold_offset_db')
+    if not isinstance(off, (int, float)) or not math.isfinite(off):
+        raise ValueError('Pro-DS threshold is not matched to the Pro-Q 4 band yet')
+    v = _prods_values(_need_threshold(action) + float(off), rng, hz, q)
     return _sets(calibration['parameters'], {_PRODS[k]: val for k, val in v.items()})
 
 
