@@ -78,7 +78,8 @@ def test_hidden_artifacts_five_per_stem_and_master_lines(tmp_path):
               {'code': 'hum', 'severity': 'warn', 'times': [], 'fr': 'x', 'en': 'y'}]
     out = hidden_artifacts(result, master)
     assert len(out['lines']) == 6 and out['more'] == 2
-    m = out['lines'][0]
+    assert [l['stem'] for l in out['lines']] == ['Lead'] * 5 + [None]   # stems first, then the master
+    m = out['lines'][-1]
     assert m['stem'] is None and m['path'] == str(tmp_path / 'master.wav') and m['at_s'] == 30.0
     assert m['en'].startswith('Master: A click at 30.')
     assert sum(1 for l in out['lines'] if l['stem'] is None) == 1   # only clicks come from the master
@@ -92,9 +93,9 @@ def test_hidden_artifacts_v032_report_not_checked(tmp_path):
     assert out['state'] == 'not_checked'
     assert out['reason'] == ('produis à nouveau pour vérifier les stems', 'produce again to check the stems')
     assert out['checked'] == 1
-    for report in ({'enabled': False}, {'enabled': True, 'mode': 'none', 'error': 'boom'},
-                   {'enabled': True, 'mode': 'cancelled'}, None):
-        assert hidden_artifacts({'album_premaster': report}, [])['state'] == 'not_checked'
+    for report in ({'enabled': True, 'mode': 'none', 'error': 'boom'}, {'enabled': True, 'mode': 'cancelled'}):
+        out = hidden_artifacts({'album_premaster': report}, [])
+        assert out['state'] == 'not_checked' and out['reason'][1] == 'produce again to check the stems'
 
 
 def test_hidden_artifacts_stem_error_line(tmp_path):
@@ -152,3 +153,28 @@ def test_hidden_artifacts_uses_the_stored_print_path(tmp_path):
     paths = {l['stem']: l['path'] for l in out['lines']}
     assert paths['Lead'] == str(tmp_path / 'premaster' / 'stem-0-abc.wav')
     assert paths['Bass'] == str(tmp_path / 'stems' / 'Bass.wav')     # an older report: the source
+
+
+def test_hidden_artifacts_premaster_off_says_turn_it_on():
+    off = ('le pré-master IA est désactivé pour cet album : active-le dans ALBUM, puis produis à nouveau',
+           'the AI pre-master is off for this album: turn it on in ALBUM, then produce again')
+    for report in ({'enabled': False}, {}, None):
+        out = hidden_artifacts({'album_premaster': report}, [])
+        assert out['state'] == 'not_checked' and out['reason'] == off
+
+
+def test_hidden_artifacts_eight_stem_lines_push_the_master_into_more(tmp_path):
+    stems = {'Lead': art(left=[finding('click', at=float(i), prom=10.0) for i in range(5)]),
+             'Bass': art(left=[finding('click', at=float(i), prom=5.0) for i in range(3)])}
+    result = result_for(tmp_path, stems)
+    out = hidden_artifacts(result, [finding('click', at=30.0, prom=60.0)])   # louder, but the master comes last
+    assert len(out['lines']) == 8 and out['more'] == 1
+    assert all(l['stem'] is not None for l in out['lines'])
+    assert [l['stem'] for l in out['lines']] == ['Lead'] * 5 + ['Bass'] * 3
+
+
+def test_hidden_artifacts_error_lines_come_first(tmp_path):
+    result = result_for(tmp_path, {'Lead': art(left=[finding(prom=90.0)]), 'Bass': art(error='boom')})
+    out = hidden_artifacts(result, [finding(at=30.0, prom=99.0)])
+    assert [l['code'] for l in out['lines']] == ['not_checked', 'click', 'click']
+    assert [l['stem'] for l in out['lines']] == ['Bass', 'Lead', None]

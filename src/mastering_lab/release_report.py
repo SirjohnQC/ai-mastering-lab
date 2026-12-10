@@ -411,6 +411,9 @@ ARTIFACTS_PER_STEM = 5
 ARTIFACTS_PER_SONG = 8
 _STRENGTH = {'block': 3, 'warn': 2, 'note': 1}
 _PRODUCE_AGAIN = ('produis à nouveau pour vérifier les stems', 'produce again to check the stems')
+_PREMASTER_OFF = ('le pré-master IA est désactivé pour cet album : active-le dans ALBUM, puis produis à nouveau',
+                  'the AI pre-master is off for this album: turn it on in ALBUM, then produce again')
+_GROUP = {'not_checked': 0, 'stem': 1, 'master': 2}     # error lines, then stems, then the master
 
 
 def _stem_sources(result: dict) -> dict:
@@ -527,12 +530,16 @@ def hidden_artifacts(result: dict, master_findings: list[dict] | None) -> dict:
         clicks = sorted((f for f in master_findings if isinstance(f, dict) and f.get('code') == 'click'),
                         key=_strength, reverse=True)
         candidates += [_finding_line('Master', 'Master', f, master, None) for f in clicks]
-    candidates.sort(key=lambda line: line['_strength'], reverse=True)    # stable: stems before the master
-    lines = [{k: v for k, v in line.items() if k != '_strength'} for line in candidates[:ARTIFACTS_PER_SONG]]
+    for line in candidates:
+        line['_group'] = (_GROUP['not_checked'] if line['code'] == 'not_checked'
+                          else _GROUP['stem'] if line['stem'] is not None else _GROUP['master'])
+    candidates.sort(key=lambda line: (line['_group'], tuple(-x for x in line['_strength'])))
+    lines = [{k: v for k, v in line.items() if k not in ('_strength', '_group')}
+             for line in candidates[:ARTIFACTS_PER_SONG]]
     more += max(0, len(candidates) - ARTIFACTS_PER_SONG)
     checked = swept + (1 if master_findings is not None else 0)
     if not checked_report:
-        state, reason = 'not_checked', _PRODUCE_AGAIN
+        state, reason = 'not_checked', (_PRODUCE_AGAIN if rep.get('enabled') else _PREMASTER_OFF)
     elif lines:
         state, reason = 'left', None
     elif master_findings is None:
