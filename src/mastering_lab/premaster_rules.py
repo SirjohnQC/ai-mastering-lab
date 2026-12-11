@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import copy
 
+from .premaster_judge import RING_TOLERANCE
 from .premaster_measure import band_threshold_db
 
-RULES_VERSION = 'premaster-rules-v4'
+RULES_VERSION = 'premaster-rules-v5'
 
 PRO_Q = 'FabFilter Pro-Q 4'
 SATURN = 'FabFilter Saturn 2'
@@ -247,34 +248,83 @@ def sweep_fix_action(finding: dict):
     return _SWEEP_ACTION.get(code)
 
 
-def fixes_for_findings(stem: str, role: str, findings: list, path: str) -> list:
+EQ_MAX_BANDS = 24                # Pro-Q 4 has at most 24 bands per instance (proq4.MAX_BANDS)
+# R30, measured on Kids In Love and Bloom lead vocals (stand-in EQ, merged bands): at -3 dB the
+# whole vocal loses at most 2.85 dB in any band's +-1/3 octave; at -4 dB it is 3.26 dB (limit 3).
+SWEEP_WHISTLE_RANGE_DB = -3
+SWEEP_MAX_WHISTLE_BANDS = 6      # more whistle pitches than this are left as they are
+_EQ_FAMILIES = ('cut', 'notch', 'deharsh', 'tone')
+_EQ_ACTIONS = {'low_cut': 'cut', 'high_cut': 'cut', 'notch': 'notch', 'notch_dynamic': 'notch',
+               'deharsh_dynamic': 'deharsh', 'bell': 'tone', 'high_shelf': 'tone'}
+
+
+def eq_band_count(fixes: list) -> int:
+    """How many Pro-Q 4 bands these fixes take (cuts, notches, de-harsh, tone)."""
+    return sum(1 for f in fixes or [] if _EQ_ACTIONS.get(f.get('action')) in _EQ_FAMILIES)
+
+
+def same_pitch(a: float, b: float) -> bool:
+    """Two tones within RING_TOLERANCE (or 6 Hz) are the same pitch."""
+    a, b = float(a), float(b)
+    return abs(a - b) <= max(6.0, RING_TOLERANCE * min(a, b))
+
+
+def merge_tones(findings: list) -> list:
+    """Whistle and ring findings grouped by pitch (R30): one group per pitch, whatever the
+    times. Each group: {'hz', 'codes', 'findings'}; rings first, then whistle groups with the
+    most occurrences first (the order bands are given out in)."""
+    tones = sorted((f for f in findings if sweep_fix_action(f) == 'notch_dynamic'),
+                   key=lambda f: float(f['freq_hz']))
+    groups = []                       # a tone joins the group whose centre is within tolerance
+    for f in tones:
+        hz = float(f['freq_hz'])
+        if groups and same_pitch(groups[-1]['hz'], hz):
+            g = groups[-1]
+            g['findings'].append(f)
+            g['hz'] = (float(g['findings'][0]['freq_hz']) + hz) / 2
+        else:
+            groups.append({'hz': hz, 'findings': [f]})
+    out = []
+    for g in groups:
+        out.append({'hz': round(g['hz'], 1), 'codes': sorted({f['code'] for f in g['findings']}),
+                    'findings': g['findings']})
+    out.sort(key=lambda g: ('resonance' not in g['codes'], -len(g['findings']), g['hz']))
+    return out
+
+
+def fixes_for_findings(stem: str, role: str, findings: list, path: str,
+                       max_bands: int = EQ_MAX_BANDS) -> list:
     """Corrective fixes for the sweep's source findings, in the _Builder.add shape, with ids
-    `<stem>:sweep_<action>:<n>`. One low cut and one high cut at most."""
+    `<stem>:sweep_<action>:<n>`. One low cut and one high cut at most. Whistles and rings at
+    the same pitch share one notch band (R30); the EQ bands made never pass `max_bands` (the
+    room left in the stem's Pro-Q 4), and at most SWEEP_MAX_WHISTLE_BANDS go to whistles. A
+    whistle with no band is left as it is."""
     b = _Builder(stem, role, {}, {'paths': {stem: path}}, id_prefix='sweep_')
+    room = [max(0, int(max_bands))]
+
+    def take():
+        if room[0] <= 0:
+            return False
+        room[0] -= 1
+        return True
+
     cut_done = set()
     for f in findings:
         action = sweep_fix_action(f)
-        if action is None:
+        if action in (None, 'notch_dynamic'):
             continue
         code, ev = f['code'], {'finding': f['code'], 'times': f.get('times') or []}
-        if action == 'notch_dynamic':
-            hz = float(f['freq_hz'])
-            b.add('notch_dynamic', PRO_Q, 'notch',
-                  {'hz': hz, 'range_db': SWEEP_NOTCH_RANGE_DB, 'q': SWEEP_NOTCH_Q,
-                   'threshold_db': band_threshold_db(path, hz, -3)},
-                  'sweep_' + code,
-                  f'The sweep found a {code} at {hz:g} Hz; dip it only when it rings.',
-                  f'Le balayage a trouve {_SWEEP_FR.get(code, code)} a {hz:g} Hz; on la baisse seulement quand elle sonne.',
-                  {**ev, 'hz': hz}, 'warn')
-        elif action == 'notch':
+        if action == 'notch':
             base = float(f['freq_hz'])
             for k in HUM_HARMONICS:
                 hz = round(base * k, 2)
+                if not take():
+                    break
                 b.add('notch', PRO_Q, 'notch', {'hz': hz, 'gain_db': HUM_NOTCH_GAIN_DB, 'q': HUM_NOTCH_Q},
                       'sweep_hum', f'Electrical hum: notch {hz:g} Hz.',
                       f'Ronflement electrique : on creuse {hz:g} Hz.', {**ev, 'hz': hz}, 'warn')
         elif action in ('low_cut', 'high_cut'):
-            if action in cut_done:
+            if action in cut_done or not take():
                 continue
             cut_done.add(action)
             if action == 'low_cut':
@@ -291,6 +341,27 @@ def fixes_for_findings(stem: str, role: str, findings: list, path: str) -> list:
                 b.add('declick', 'none', 'declick', {'spans_s': spans}, 'sweep_click',
                       'Smooth over the clicks the sweep found.',
                       'On efface les clics trouves par le balayage.', ev, 'warn', strength_range=[1, 1])
+    whistle_bands = 0
+    for g in merge_tones(findings):
+        whistle = 'resonance' not in g['codes']     # a ring's band also covers a whistle there
+        if whistle and whistle_bands >= SWEEP_MAX_WHISTLE_BANDS:
+            continue
+        if not take():
+            break
+        whistle_bands += whistle
+        hz, n = g['hz'], len(g['findings'])
+        code = 'whistle' if whistle else 'resonance'
+        times = sorted(t for f in g['findings'] for t in f.get('times') or [])
+        ev = {'finding': code, 'times': times, 'hz': hz, 'merged': n}
+        b.add('notch_dynamic', PRO_Q, 'notch',
+              {'hz': hz, 'range_db': SWEEP_WHISTLE_RANGE_DB if whistle else SWEEP_NOTCH_RANGE_DB,
+               'q': SWEEP_NOTCH_Q, 'threshold_db': band_threshold_db(path, hz, -3)},
+              'sweep_' + code,
+              f'The sweep found a {code} at {hz:g} Hz'
+              + (f' ({n} times)' if n > 1 else '') + '; dip it only when it rings.',
+              f'Le balayage a trouve {_SWEEP_FR.get(code, code)} a {hz:g} Hz'
+              + (f' ({n} fois)' if n > 1 else '') + '; on la baisse seulement quand elle sonne.',
+              ev, 'warn')
     return b.out
 
 

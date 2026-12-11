@@ -25,8 +25,8 @@ from .premaster_measure import measure_song, measure_stem, probe
 from .premaster_render import (FAMILY, PRO_C, PRO_DS, PRO_G, PRO_Q, PRODS_MIN_HZ, SATURN, VOCAL_ROLES,
                                fixes_for, render_all, uncacheable)
 from .premaster_roles import group_of_role, role_of
-from .premaster_rules import (RULES_VERSION, candidates_for, fixes_for_findings, open_questions,
-                              sweep_fix_action)
+from .premaster_rules import (EQ_MAX_BANDS, RULES_VERSION, candidates_for, eq_band_count,
+                              fixes_for_findings, open_questions, same_pitch, sweep_fix_action)
 
 SAFE_FAMILIES = ('cut', 'notch', 'deharsh', 'declick')
 CALIBRATED_PLUGINS = (PRO_Q, SATURN, PRO_C, PRO_DS, PRO_G)
@@ -440,6 +440,12 @@ NOT_KEPT = {'fr': 'Le pré-master n\'a pas été gardé pour cette chanson : ré
             'en': 'The pre-master was not kept for this song: regenerate that bit in Suno.'}
 
 
+def _whistles_at(findings, hz) -> bool:
+    """Whether the source whistles at this pitch at any time (R30)."""
+    return any(f.get('code') == 'whistle' and f.get('freq_hz') is not None
+               and same_pitch(f['freq_hz'], hz) for f in findings)
+
+
 def _is_muted(res) -> bool:
     return _printed(res) and any(a.get('action') == 'level' and (a.get('params') or {}).get('mute')
                                  for a in res.get('applied') or [])
@@ -521,10 +527,14 @@ def _sweep_markers(root, folder, artifacts, notes) -> None:
 
 
 def _sweep_stems(names, sources, roles, measures, results, plan, index, settings, *, root, folder,
-                 out_dir, render_kw, stop, progress) -> dict:
+                 out_dir, render_kw, stop, progress, muted=frozenset()) -> dict:
     """Sweep each stem's source and current output for artifacts. Source findings still in the
     print get toolkit fixes (re-render once, judge, drop, re-render once); a stem whose print
     adds an artifact is left untouched; what no fix can reach becomes a `regenerate` marker.
+    Stems the owner muted (`muted`, R31) are not swept and are not in the others' sum. A
+    whistle is never 'added' unless the source whistles at that pitch somewhere (R30), and an
+    added whistle never makes the stem play untouched: notching one whistle lets a weaker bin
+    win the scanner's frame.
     Updates `results` and `index` in place. Returns {'artifacts', 'plan', 'made', 'judged',
     'reasons', 'source', 'notes'}."""
     spectrum = settings.get('spectrum') or {}
@@ -555,7 +565,9 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
             return {'fixed': [], 'source': list(src_found[n]), 'added': []}
         lab = artifact_sweep.label_findings(src_found[n], sweep(n, res['out']))
         if lab['added']:
-            lab['added'] = artifact_sweep.label_findings(lab['added'], sweep(n, sources[n], True))['fixed']
+            every = sweep(n, sources[n], True)
+            lab['added'] = [f for f in artifact_sweep.label_findings(lab['added'], every)['fixed']
+                            if f.get('code') != 'whistle' or _whistles_at(every, f['freq_hz'])]
         if lab['fixed']:
             check = artifact_sweep.label_findings(lab['fixed'], sweep(n, res['out'], True))
             lab['fixed'], lab['source'] = check['fixed'], lab['source'] + check['source']
@@ -577,12 +589,15 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
     def others_of(n, info):
         if not monos:               # every source read once per song, not once per stem (R22)
             monos.update(artifact_sweep.load_monos([sources[m] for m in names]))
-        return artifact_sweep.mix_others([sources[m] for m in names if m != n],
+        return artifact_sweep.mix_others([sources[m] for m in names if m != n and m not in muted],
                                          info.samplerate, info.frames, monos)
 
     for n in names:
         _check_stop(stop)
         a = art[n] = {'fixed': [], 'left': [], 'added': [], 'reverted': False, 'skipped': None, 'error': None}
+        if n in muted:
+            a['skipped'] = 'muted'
+            continue
         if measures[n].get('silent'):
             a['skipped'] = 'silent'
             continue
@@ -595,7 +610,7 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
             src_found[n] = sweep(n, sources[n])
             labels[n] = label(n)
             fx = fixes_for_findings(n, roles[n], [full_clicks(n, f) for f in labels[n]['source']],
-                                    str(sources[n]))
+                                    str(sources[n]), EQ_MAX_BANDS - eq_band_count(plan.get(n)))
         except _Stopped:
             raise
         except _SweepError as exc:
@@ -640,15 +655,17 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
 
     for n, lab in labels.items():
         a = art[n]
-        if lab['added']:
-            f = lab['added'][0]
+        flaws = [f for f in lab['added'] if f.get('code') != 'whistle']
+        if flaws:
+            f = flaws[0]
             reasons[n] = f"the pre-master added {f['code']} at {_at(f)}; this stem is left untouched"
             results[n] = {'out': str(sources[n]), 'applied': [], 'failed': [], 'untouched': True,
                           'reason': reasons[n]}
             plan[n] = []            # the safe subset must not print it again
             a.update(added=lab['added'], reverted=True, left=_left(n, src_found[n], [], REVERTED))
         else:
-            a.update(fixed=lab['fixed'], left=_left(n, lab['source'], drops.get(n) or [], STILL_THERE))
+            a.update(fixed=lab['fixed'], added=lab['added'],
+                     left=_left(n, lab['source'], drops.get(n) or [], STILL_THERE))
     _sweep_markers(root, folder, art, notes)
     return {'artifacts': art, 'plan': plan, 'made': made, 'judged': judged, 'reasons': reasons,
             'source': src_found, 'notes': notes}
@@ -746,7 +763,8 @@ def _run(config, folder, target_dir, *, root, hermes, ask, runner, render_mix_fn
     _check_stop(stop)
     _say(progress, f'{folder.name}: pre-master, sweeping the stems for artifacts')
     sweep = _sweep_stems(names, sources, roles, measures, results, plan, index, settings, root=root,
-                         folder=folder, out_dir=out_dir, render_kw=render_kw, stop=stop, progress=progress)
+                         folder=folder, out_dir=out_dir, render_kw=render_kw, stop=stop, progress=progress,
+                         muted=frozenset(n for n, t in zip(names, tracks) if t.get('mute')))
     plan, made = sweep['plan'], made | sweep['made']
     for n, v in sweep['judged'].items():
         old = judged.get(n) or {}
