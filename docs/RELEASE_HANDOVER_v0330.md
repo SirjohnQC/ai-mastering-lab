@@ -55,56 +55,57 @@ Clicks per song: plain false alarms (onset or file edge) / possibly real spikes,
 | Sunrise Always Meant Goodbye | 30/3 | 4/0 | 0/0 | 0/0 | 0/0 | **0/0** | 27 → 0 | 4 | 2 | 30.5 s |
 | Voicemail From 2004 (9 stems, R26)† | 84 | 43 | 21 | 11 | 2 | **0** | 14 → 0 | 0 | 0 | 7.1 s |
 
-† Swept again after R26 (the WAV files directly in the song folder). These two rows give the total clicks, not the false-alarm/possibly-real split. The "before" dropout counts are from the first sweep, which also read the subfolders. Before R26, Everyday read 18 files (5 rings, 10 whistles, 76.3 s) and Voicemail 11 (1 ring, 14.4 s).
+† Swept again after R26 (the audio files directly in the song folder). These two rows give the total clicks, not the false-alarm/possibly-real split. The "before" dropout counts are from the first sweep, which also read the subfolders. Before R26, Everyday read 18 files (5 rings, 10 whistles, 76.3 s) and Voicemail 11 (1 ring, 14.4 s).
 
 - Why 45 and not 42: at 42, Voicemail still had 2 plain false alarms. One was a lead vocal onset at 0:10.03. The other was an event 15 ms before the end of the file, at 1:10.20.
 - The one finding left at 45 is Not How things should go, lead vocal, at 2:57.56 (64.8 dB, 0.2 s before the end of the file). It counts as "file edge" by the rule above, but at 65 dB it may be a real click. Listen to it.
 - **Dropouts:** the R23 checks took every dropout out. Before them there were 13 to 149 per song at 35 dB, all near a stem's noise floor (-70 to -180 dBFS) or a gradual fall. With 0 left there was no need to take dropouts out of the LEARNING row; they stay in.
 - **Rings (R21):** at most 3 per stem (Kids In Love), so rings do not flood the row. The median floor and the tail check (`MEDIAN_FLOOR`, `TAIL_MAX_DB`) held. Silent stems and digital silence gave no clicks.
-- **Whistles:** up to 14 per song (I Miss you), on vocal stems only. Whistles were not part of the false-alarm tuning. The toolkit softens them (dynamic notch), so most should read as "fixed" (ⓘ) rather than ⚠. This has not been checked by listening.
+- **Whistles (R28):** the sweep uses the existing `vocal_whistle` scanner, the same one LIVE STEM uses. It was **not retuned** in this release. It finds a whistle only on vocal stems, and at most 12 per stem. The toolkit softens whistles (dynamic notch), so most should read as "fixed" (ⓘ) rather than ⚠. This has not been checked by listening. Whistles per song (top-level stems, after R26):
 
-## Listen to these: possible real clicks below 45 dB
-These single-sample spikes measure 30 to 44 dB. They are not shown in the app at 45 dB. Listen to the stem at each time (m:ss.cc, with dB in brackets). If one is a real click, regenerate that bit in Suno or lower `click_ratio_db`. 117 events in all, strongest first per stem. (The first sweep also listed 39 events in Everyday's `READY FOR M/` bounces. Since R26 those files are not stems, so they are left out.)
+  | Song | Whistles | Lead vocal | Backing vocals |
+  |---|---|---|---|
+  | All We Know is Falling | 8 | 6 | 2 |
+  | Bloom | 10 | 10 | 0 |
+  | Boys Like Me | 1 | 1 | 0 |
+  | Everyday | 7 | 6 | 1 |
+  | I Miss you | 14 | 12 | 2 |
+  | Kids In Love | 12 | 12 | 0 |
+  | Not How things should go | 3 | 3 | 0 |
+  | Pretending (Outro) | 5 | 3 | 2 |
+  | Sunrise Always Meant Goodbye | 2 | 2 | 0 |
+  | Voicemail From 2004 | 0 | 0 | 0 |
 
-| Song | Stem | Count | Times (dB) |
-|---|---|---|---|
-| All We Know is Falling | 6 Synth | 8 | 3:05.31 (36), 3:05.36 (34), 3:05.39 (34), 3:05.05 (32), 3:05.28 (32), 3:05.34 (32), 3:05.44 (31), 3:05.21 (30) |
-| Bloom | 2 Drums | 1 | 3:06.62 (33) |
-| Boys Like Me | 0 Lead Vocals | 3 | 2:28.21 (36), 0:34.05 (35), 2:22.58 (32) |
-| Everyday | 0 Lead Vocals | 4 | 2:30.30 (36), 2:30.99 (32), 1:03.67 (31), 2:31.34 (31) |
-| Everyday | 1 Backing Vocals | 1 | 2:27.96 (31) |
-| Everyday | 2 Drums | 2 | 2:27.95 (36), 2:30.31 (31) |
-| Everyday | 4 Guitar | 10 | 2:23.69 (39), 2:30.30 (36), 2:31.00 (34), 0:05.22 (33), 1:03.67 (33), 2:23.72 (32), 2:32.04 (32), 2:29.95 (32), 2:32.02 (32), 2:23.86 (30) |
-| Everyday | 6 Percussion | 4 | 2:30.30 (38), 2:27.95 (37), 2:29.95 (36), 2:32.08 (32) |
-| Kids In Love | 0 Lead Vocals | 2 | 1:52.20 (41), 1:52.16 (34) |
-| Kids In Love | 3 Bass | 7 | 0:04.91 (37), 0:03.86 (36), 0:18.98 (36), 0:55.22 (33), 0:48.58 (31), 0:06.30 (30), 0:04.76 (30) |
-| Kids In Love | 6 Percussion | 1 | 1:29.88 (30) |
-| Not How things should go | 0 Lead Vocals | 1 | 0:17.79 (31) |
-| Pretending (Outro) | 6 Percussion | 2 | 0:07.70 (32), 0:03.72 (31) |
-| Sunrise Always Meant Goodbye | 2 Drums | 3 | 0:09.60 (32), 1:38.44 (31), 2:27.50 (30) |
-| Voicemail From 2004 | 0 Lead Vocals | 2 | 0:02.52 (40), 0:00.30 (36) |
-| Voicemail From 2004 | 1 Drums | 23 | 0:57.68 (40), 0:58.72 (39), 0:56.10 (36), 0:57.18 (36), 0:58.76 (36), 0:55.80 (35), 0:58.60 (34), 0:56.22 (33), 0:58.53 (33), 0:56.07 (33), 0:57.52 (33), 0:57.48 (33), 0:58.70 (33), 0:58.69 (32), 0:55.84 (32), 0:55.75 (31), 0:58.88 (31), 0:58.26 (31), 0:57.17 (31), 0:57.51 (31), 0:56.27 (30), 0:55.78 (30), 0:57.14 (30) |
-| Voicemail From 2004 | 6 Synth | 1 | 0:43.10 (30) |
-| Voicemail From 2004 | 7 Other (fix) | 21 | 0:59.67 (40), 1:05.85 (39), 0:00.28 (38), 0:02.50 (36), 0:57.66 (36), 0:10.38 (35), 0:56.09 (35), 1:04.57 (35), 0:55.79 (34), 0:57.46 (34), 0:57.38 (33), 0:56.22 (33), 0:57.49 (32), 0:55.77 (32), 0:57.19 (32), 0:57.99 (32), 1:04.66 (31), 1:08.56 (31), 1:03.29 (31), 1:06.88 (30), 0:58.54 (30) |
-| Voicemail From 2004 | 7 Other | 21 | 0:59.69 (40), 1:05.87 (39), 0:00.30 (38), 0:02.52 (37), 0:57.68 (36), 0:10.40 (35), 1:04.59 (35), 0:56.12 (34), 0:57.48 (34), 0:55.81 (34), 0:57.40 (33), 0:56.24 (33), 0:57.52 (32), 0:57.21 (32), 0:55.79 (32), 0:58.01 (32), 1:04.69 (31), 1:08.58 (31), 1:03.31 (31), 0:58.57 (30), 1:06.91 (30) |
+  **The LEARNING row never shows all of these.** It shows at most **5 findings per stem and 8 per song**, strongest first (`ARTIFACTS_PER_STEM`, `ARTIFACTS_PER_SONG`). The rest are counted as "and N more". Only what is still left in the print counts; what the AI fixed goes in the ⓘ line.
 
-The stretches worth hearing first:
-- Everyday 2:23-2:32. Several stems spike at the same moments, which suggests coherent stops or edits rather than random clicks.
-- Voicemail 0:55-0:59, in the drums and "Other".
-- Kids In Love, lead vocal at 1:52.20.
-- Kids In Love, bass at 0:03-0:05.
+## Listen to these: possible real clicks below 45 dB (R29)
+The sweep found **117** single-sample spikes between 30 and 44 dB in the top-level stems. They are not shown in the app at 45 dB. These are the 10 strongest on the whole album. Listen to the stem at each time. If one is a real click, regenerate that bit in Suno or lower `click_ratio_db`.
+
+| # | Song | Stem | Time (m:ss.cc) | dB |
+|---|---|---|---|---|
+| 1 | Kids In Love | 0 Lead Vocals | 1:52.20 | 40.9 |
+| 2 | Voicemail From 2004 | 7 Other | 0:59.69 | 40.2 |
+| 3 | Voicemail From 2004 | 7 Other (fix) | 0:59.67 | 40.0 |
+| 4 | Voicemail From 2004 | 0 Lead Vocals | 0:02.52 | 39.8 |
+| 5 | Voicemail From 2004 | 1 Drums | 0:57.68 | 39.7 |
+| 6 | Voicemail From 2004 | 1 Drums | 0:58.72 | 39.4 |
+| 7 | Everyday | 4 Guitar | 2:23.69 | 39.3 |
+| 8 | Voicemail From 2004 | 7 Other (fix) | 1:05.85 | 39.2 |
+| 9 | Voicemail From 2004 | 7 Other | 1:05.87 | 39.1 |
+| 10 | Everyday | 6 Percussion | 2:30.30 | 38.3 |
+
+The other **107** measure 30 to 38 dB. Rows 2-3 and 8-9 are the same moment in the two "7 Other" files (see "Before you produce").
 
 ## Stems in subfolders: fixed (R26)
 Before this fix, the production path read **every audio file under a song folder, including subfolders**. `discover_stems` used `rglob`. So Everyday was produced from 18 files: its 8 stems, the 8 bounced stems in `READY FOR M/`, the bounced `Stereo Out`, and `Everyday - premaster.wav`. That is the song about three times over.
 
-**The fix is in this release (ruling R26).** A song's stems are now **the WAV files directly inside its folder**. Subfolders are never read.
+**The fix is in this release (ruling R26).** A song's stems are now **the audio files (.wav, .flac, .aiff, .mp3) directly inside its folder**. Subfolders are never read. The formats are the same as before (R27).
 - `stem_inspector.discover_stems` reads only the top folder. `stem_mixer.config_template`, `master_stem_folder` and the pre-master all get their stems from it.
-- `source_signature`, which says when a master is out of date, now uses the same function, so the two can no longer disagree.
+- `source_signature`, which says when a master is out of date, now uses the same function, so the two can no longer disagree. (It used to look only at `*.wav`. No song folder on the album has a top-level `.flac`, `.aiff` or `.mp3`, so no master turns out of date because of this.)
 - `album_project.discover_album` already looked only at the top folder.
 - `scripts/sweep_album.py` uses the same rule.
 - There is no separate Suno detection path.
 - A test covers this: 3 stems plus a `READY FOR M/` folder holding a bounced stem, a Stereo Out and a premaster. Only the 3 stems are found, and changing a file in the subfolder does not make the master out of date.
-- Side effect: only `.wav` files count as stems now. Before, `.mp3`, `.flac` and `.aiff` files in a song folder were also picked up.
 
 What each song is mixed from now:
 - **Everyday** (8): 0 Lead Vocals, 1 Backing Vocals, 2 Drums, 3 Bass, 4 Guitar, 5 Keyboard, 6 Percussion, 7 Strings. `READY FOR M/` is ignored.
@@ -164,11 +165,10 @@ The run before R22 failed only the first-run check (124.6 s). The stage-timed ru
   - an abrupt 100 ms hole in a held 41 Hz bass note is a dropout;
   - a click under 5 ms from the end is dropped, and one 8 ms from the end is judged on the tail that is there;
   - the sweep CLI reads a project, a stems root and a song folder, and never writes;
-  - a song's stems are only the WAV files directly in its folder; a `READY FOR M/` subfolder with bounces, a Stereo Out and a premaster is ignored, by the mix and by the out-of-date check (R26).
+  - a song's stems are only the audio files directly in its folder; a `READY FOR M/` subfolder with bounces, a Stereo Out and a premaster is ignored, by the mix and by the out-of-date check (R26).
 
 ## Known limits
 - No listening has been done on any finding. Every number above comes from inspecting the signal.
-- Only `.wav` files count as stems (R26).
 - Whistle counts of up to 14 per song are untuned.
 - The 63 s run-time target from the design is not met (88 to 107 s). It stays under the 120 s gate.
 

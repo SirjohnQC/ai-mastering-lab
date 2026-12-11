@@ -3,7 +3,7 @@
     python scripts/sweep_album.py <album project json | stems root | one song folder>
         [--click-ratio-db DB] [--dropout-drop-db DB] [--json OUT]
 
-For each song and stem (the WAV files directly in the song folder, as the app reads them): the click, dropout, resonance and whistle counts with their times
+For each song and stem (the audio files directly in the song folder, as the app reads them): the click, dropout, resonance and whistle counts with their times
 (every finding, not only the shown ones). The stems are only read, never written. Without an
 argument, the album project in settings/album_project.json is used.
 """
@@ -27,13 +27,14 @@ ALL = 1000  # uncapped, as the pre-master's own label check (premaster.UNCAPPED)
 
 def song_folders(target: Path) -> list[tuple[str, Path]]:
     """(title, folder) per song: an album project json, a stems root (one folder per song)
-    or a single song folder (one with WAV files in it)."""
+    or a single song folder (one with stems directly in it)."""
     target = Path(target)
     if target.is_file():
         data = json.loads(target.read_text(encoding='utf-8'))
         return [(t.get('title') or Path(t['path']).name, Path(t['path']))
                 for t in data.get('tracks', []) if t.get('kind') == 'stems' and t.get('path')]
-    if any(target.glob('*.wav')):
+    from mastering_lab.stem_inspector import discover_stems
+    if discover_stems(target):
         return [(target.name, target)]
     return [(p.name, p) for p in sorted(target.iterdir()) if p.is_dir()]
 

@@ -16,7 +16,7 @@ def test_discover_folder(tmp_path):
     (tmp_path/'hi.wav').touch()
     (tmp_path/'x.mp3').touch()
     (tmp_path/'unused.txt').touch()
-    assert [x.name for x in discover_stems(tmp_path)] == ['hi.wav']    # R26: WAV only
+    assert [x.name for x in discover_stems(tmp_path)] == ['hi.wav', 'x.mp3']
     assert default_stem_folder(tmp_path,Path('song.wav')) == tmp_path/'sound'/'stems'
 
 
@@ -44,8 +44,8 @@ def test_short_silence_no_false_clipping(tmp_path):
     assert not info['suspicions']
 
 
-def test_discover_reads_only_top_level_wavs(tmp_path):
-    # R26: a song folder is its own WAV files only. Bounces in READY FOR M/ (stems, a
+def test_discover_reads_only_top_level_files(tmp_path):
+    # R26: a song folder is its own top-level audio files only. Bounces in READY FOR M/ (stems, a
     # Stereo Out, a premaster) are not stems of the song.
     for name in ('0 Lead Vocals.wav', '1 Drums.wav', '2 Bass.wav'):
         (tmp_path / name).write_bytes(b'x')
