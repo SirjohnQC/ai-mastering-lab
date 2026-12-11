@@ -22,7 +22,8 @@ def source_signature(path: str | Path, kind: str) -> str:
     if kind == 'stereo':
         sources = [path]
     elif kind == 'stems':
-        sources = sorted(path.glob('*.wav'), key=lambda p: p.name.casefold())
+        from .stem_inspector import discover_stems   # the same rule as the mix (R26)
+        sources = discover_stems(path)
         if len(sources) < 2:
             raise ValueError('Un dossier stems doit contenir au moins deux WAV')
     else:

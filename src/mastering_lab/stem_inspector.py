@@ -31,12 +31,17 @@ def classify_stem(path: Path) -> str:
     return 'other'
 
 
+STEM_EXTENSIONS = {'.wav'}
+
+
 def discover_stems(folder: Path) -> list[Path]:
+    """A song's stems: the WAV files directly inside its folder, never in subfolders (R26).
+    Bounces kept next to the stems (READY FOR M/, Stereo Out, a premaster) are not stems."""
+    folder = Path(folder)
     if not folder.is_dir():
         return []
-    return sorted((p for p in folder.rglob('*') if p.is_file() and p.suffix.lower() in EXTENSIONS and
-                   not any(part.lower() in ('output', 'cache') for part in p.relative_to(folder).parts)),
-                  key=lambda p: p.as_posix().casefold())
+    return sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in STEM_EXTENSIONS),
+                  key=lambda p: p.name.casefold())
 
 
 def default_stem_folder(root: Path, source: Path | None) -> Path:
@@ -137,7 +142,7 @@ def inspect_audio_file(path: Path, window_seconds: float = 2.0) -> dict:
 def inspect_folder(root: Path, folder: Path, source: Path | None = None) -> dict:
     stems = discover_stems(folder)
     if not stems:
-        raise ValueError(f'No supported audio files (.wav/.flac/.aiff/.mp3) in: {folder}')
+        raise ValueError(f'No WAV stems directly in: {folder}')
     rows=[]; errors=[]
     for file in stems:
         try:

@@ -47,13 +47,15 @@ Clicks per song: plain false alarms (onset or file edge) / possibly real spikes,
 | All We Know is Falling | 5/8 | 3/3 | 0/0 | 0/0 | 0/0 | **0/0** | 22 → 0 | 1 | 8 | 26.7 s |
 | Bloom | 42/1 | 6/1 | 1/0 | 0/0 | 0/0 | **0/0** | 35 → 0 | 0 | 10 | 32.7 s |
 | Boys Like Me | 10/3 | 1/2 | 0/0 | 0/0 | 0/0 | **0/0** | 13 → 0 | 1 | 1 | 22.8 s |
-| Everyday (18 files, see READY FOR M) | 30/60 | 11/32 | 2/18 | 0/1 | 0/0 | **0/0** | 126 → 0 | 5 | 10 | 76.3 s |
+| Everyday (8 stems, R26)† | 35 | 15 | 8 | 1 | 0 | **0** | 126 → 0 | 1 | 7 | 16.8 s |
 | I Miss you | 4/0 | 0/0 | 0/0 | 0/0 | 0/0 | **0/0** | 149 → 0 | 0 | 14 | 40.3 s |
 | Kids In Love | 12/10 | 3/6 | 0/4 | 0/1 | 0/0 | **0/0** | 70 → 0 | 5 | 12 | 32.1 s |
 | Not How things should go | 13/1 | 2/0 | 1/0 | 1/0 | 1/0 | **1/0** | 13 → 0 | 1 | 3 | 33.3 s |
 | Pretending (Outro) | 8/2 | 2/0 | 0/0 | 0/0 | 0/0 | **0/0** | 41 → 0 | 2 | 5 | 18.9 s |
 | Sunrise Always Meant Goodbye | 30/3 | 4/0 | 0/0 | 0/0 | 0/0 | **0/0** | 27 → 0 | 4 | 2 | 30.5 s |
-| Voicemail From 2004 (11 files) | 20/68 | 10/35 | 9/14 | 3/8 | 2/0 | **0/0** | 14 → 0 | 1 | 0 | 14.4 s |
+| Voicemail From 2004 (9 stems, R26)† | 84 | 43 | 21 | 11 | 2 | **0** | 14 → 0 | 0 | 0 | 7.1 s |
+
+† Swept again after R26 (the WAV files directly in the song folder). These two rows give the total clicks, not the false-alarm/possibly-real split. The "before" dropout counts are from the first sweep, which also read the subfolders. Before R26, Everyday read 18 files (5 rings, 10 whistles, 76.3 s) and Voicemail 11 (1 ring, 14.4 s).
 
 - Why 45 and not 42: at 42, Voicemail still had 2 plain false alarms. One was a lead vocal onset at 0:10.03. The other was an event 15 ms before the end of the file, at 1:10.20.
 - The one finding left at 45 is Not How things should go, lead vocal, at 2:57.56 (64.8 dB, 0.2 s before the end of the file). It counts as "file edge" by the rule above, but at 65 dB it may be a real click. Listen to it.
@@ -62,7 +64,7 @@ Clicks per song: plain false alarms (onset or file edge) / possibly real spikes,
 - **Whistles:** up to 14 per song (I Miss you), on vocal stems only. Whistles were not part of the false-alarm tuning. The toolkit softens them (dynamic notch), so most should read as "fixed" (ⓘ) rather than ⚠. This has not been checked by listening.
 
 ## Listen to these: possible real clicks below 45 dB
-These single-sample spikes measure 30 to 44 dB. They are not shown in the app at 45 dB. Listen to the stem at each time (m:ss.cc, with dB in brackets). If one is a real click, regenerate that bit in Suno or lower `click_ratio_db`. 156 events in all, strongest first per stem:
+These single-sample spikes measure 30 to 44 dB. They are not shown in the app at 45 dB. Listen to the stem at each time (m:ss.cc, with dB in brackets). If one is a real click, regenerate that bit in Suno or lower `click_ratio_db`. 117 events in all, strongest first per stem. (The first sweep also listed 39 events in Everyday's `READY FOR M/` bounces. Since R26 those files are not stems, so they are left out.)
 
 | Song | Stem | Count | Times (dB) |
 |---|---|---|---|
@@ -74,12 +76,6 @@ These single-sample spikes measure 30 to 44 dB. They are not shown in the app at
 | Everyday | 2 Drums | 2 | 2:27.95 (36), 2:30.31 (31) |
 | Everyday | 4 Guitar | 10 | 2:23.69 (39), 2:30.30 (36), 2:31.00 (34), 0:05.22 (33), 1:03.67 (33), 2:23.72 (32), 2:32.04 (32), 2:29.95 (32), 2:32.02 (32), 2:23.86 (30) |
 | Everyday | 6 Percussion | 4 | 2:30.30 (38), 2:27.95 (37), 2:29.95 (36), 2:32.08 (32) |
-| Everyday | READY FOR M: Stereo Out | 8 | 2:23.74 (38), 2:30.36 (36), 1:03.73 (34), 2:23.78 (32), 2:32.12 (32), 2:31.04 (31), 2:31.76 (30), 2:30.01 (30) |
-| Everyday | READY FOR M: 0001 Lead Vocals | 6 | 2:30.36 (38), 2:31.40 (34), 2:31.04 (33), 1:03.73 (33), 2:30.01 (31), 1:03.76 (30) |
-| Everyday | READY FOR M: 0003 Drums | 4 | 2:28.01 (38), 2:30.36 (32), 2:27.69 (31), 0:10.38 (31) |
-| Everyday | READY FOR M: 0005 Guitar | 10 | 2:23.74 (38), 2:30.36 (35), 2:31.06 (34), 0:05.28 (33), 1:03.73 (33), 2:23.78 (32), 2:32.08 (32), 2:32.10 (32), 2:30.01 (32), 2:23.92 (30) |
-| Everyday | READY FOR M: 0007 Percussion | 4 | 2:30.36 (38), 2:28.01 (37), 2:30.01 (36), 2:32.14 (31) |
-| Everyday | READY FOR M: premaster | 7 | 2:23.74 (38), 2:30.36 (36), 1:03.73 (34), 2:23.78 (32), 2:32.12 (32), 2:31.04 (31), 2:31.76 (30) |
 | Kids In Love | 0 Lead Vocals | 2 | 1:52.20 (41), 1:52.16 (34) |
 | Kids In Love | 3 Bass | 7 | 0:04.91 (37), 0:03.86 (36), 0:18.98 (36), 0:55.22 (33), 0:48.58 (31), 0:06.30 (30), 0:04.76 (30) |
 | Kids In Love | 6 Percussion | 1 | 1:29.88 (30) |
@@ -98,18 +94,25 @@ The stretches worth hearing first:
 - Kids In Love, lead vocal at 1:52.20.
 - Kids In Love, bass at 0:03-0:05.
 
-## Flag for the owner: stems in subfolders (READY FOR M)
-The production path reads **every audio file under a song folder, including subfolders**. It does not stop at the folder itself.
-- `master_stem_folder` calls `stem_mixer.config_template`, which calls `stem_inspector.discover_stems`, which uses `rglob`. It only skips parts named `output` or `cache`.
-- The pre-master works on that same track list.
-- So **Everyday** is produced from 18 files: its 8 stems, the 8 bounced stems in `READY FOR M/`, the bounced `Stereo Out`, and `Everyday - premaster.wav`. That is the song about three times over.
-- **Voicemail From 2004** gets both `7 Other.wav` and `7 Other (fix).wav`, plus the WAV and OGG in `female voice/`.
+## Stems in subfolders: fixed (R26)
+Before this fix, the production path read **every audio file under a song folder, including subfolders**. `discover_stems` used `rglob`. So Everyday was produced from 18 files: its 8 stems, the 8 bounced stems in `READY FOR M/`, the bounced `Stereo Out`, and `Everyday - premaster.wav`. That is the song about three times over.
 
-Two other parts of the app disagree with this:
-- `album_project.discover_album` and `source_signature` look only at the top folder.
-- Changes inside a subfolder do not mark a master as out of date.
+**The fix is in this release (ruling R26).** A song's stems are now **the WAV files directly inside its folder**. Subfolders are never read.
+- `stem_inspector.discover_stems` reads only the top folder. `stem_mixer.config_template`, `master_stem_folder` and the pre-master all get their stems from it.
+- `source_signature`, which says when a master is out of date, now uses the same function, so the two can no longer disagree.
+- `album_project.discover_album` already looked only at the top folder.
+- `scripts/sweep_album.py` uses the same rule.
+- There is no separate Suno detection path.
+- A test covers this: 3 stems plus a `READY FOR M/` folder holding a bounced stem, a Stereo Out and a premaster. Only the 3 stems are found, and changing a file in the subfolder does not make the master out of date.
+- Side effect: only `.wav` files count as stems now. Before, `.mp3`, `.flac` and `.aiff` files in a song folder were also picked up.
 
-Discovery was **not changed** in this release (ruling R25). Before producing Everyday or Voicemail, move the extra files out of the song folder, or tell us which files belong to the song. `scripts/sweep_album.py` prints a NOTE for any song with files in subfolders.
+What each song is mixed from now:
+- **Everyday** (8): 0 Lead Vocals, 1 Backing Vocals, 2 Drums, 3 Bass, 4 Guitar, 5 Keyboard, 6 Percussion, 7 Strings. `READY FOR M/` is ignored.
+- **Voicemail From 2004** (9): 0 Lead Vocals, 1 Drums, 2 Bass, 3 Guitar, 4 Keyboard, 5 Percussion, 6 Synth, **7 Other (fix)**, **7 Other**. `female voice/` is ignored.
+
+## Before you produce
+- **Voicemail From 2004** has two files numbered 7 in its song folder: `7 Other.wav` and `7 Other (fix).wav`. Both are read as stems, so "Other" plays twice. We did not guess which one belongs. Move the one you don't want out of the folder (for example into a subfolder) before producing Voicemail.
+- No other song has two stems with the same number.
 
 ## Run time (ruling R22)
 The first-run budget stays at 120 s. To make the sweep cheaper with the same result:
@@ -164,13 +167,13 @@ After R22, a stage-timed first run on the final thresholds took 107.3 s. The pre
 
 ## Known limits
 - No listening has been done on any finding. Every number above comes from inspecting the signal.
-- Stems in subfolders are produced as stems (see READY FOR M).
+- Only `.wav` files count as stems (R26).
 - Whistle counts of up to 14 per song are untuned.
 - The 63 s run-time target from the design is not met (about 107 s). It stays under the 120 s gate.
 
 ## Next step for the owner
 0. Free memory (at least 8 GB; a process called "Discovery-d" was using about 9 GB). Then run `FRANKENSTEM_ACCEPTANCE=1 PYTHONPATH="$(pwd)/src" python -m pytest tests/test_premaster_acceptance.py -q -s -p no:cacheprovider` and check it says **8 passed**.
-1. Before producing **Everyday** or **Voicemail From 2004**, move the extra files out of their song folders (`READY FOR M/`, `7 Other (fix).wav`, `female voice/`), or tell us which ones belong to the song.
+1. Before producing **Voicemail From 2004**, keep only one of `7 Other.wav` and `7 Other (fix).wav` directly in its song folder (see "Before you produce"). Subfolders such as `READY FOR M/` are no longer read.
 2. In ALBUM, produce *Sunrise Always Meant Goodbye* with the AI pre-master on.
 3. Open LEARNING. If the Hidden artifacts row shows a ⚠, press **▶ Listen** on one and say whether you hear it. If it is ✅, listen instead to *Not How things should go*, lead vocal, at 2:57.56. That is the one click the sweep still finds on the album.
 4. Play **Before** and **After** once and pick one. If you pick Before, use **Produce this song without the pre-master**.

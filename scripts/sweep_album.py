@@ -3,7 +3,7 @@
     python scripts/sweep_album.py <album project json | stems root | one song folder>
         [--click-ratio-db DB] [--dropout-drop-db DB] [--json OUT]
 
-For each song and stem: the click, dropout, resonance and whistle counts with their times
+For each song and stem (the WAV files directly in the song folder, as the app reads them): the click, dropout, resonance and whistle counts with their times
 (every finding, not only the shown ones). The stems are only read, never written. Without an
 argument, the album project in settings/album_project.json is used.
 """
@@ -57,8 +57,6 @@ def sweep_song(folder: Path, settings: dict) -> dict:
         return {'stems': {}, 'error': 'no WAV stems (still zipped?)'}
     names = _stem_names(tracks)
     sources = {n: Path(t['file']) for n, t in zip(names, tracks)}
-    nested = [str(Path(t['file']).relative_to(folder)) for t in tracks
-              if Path(t['file']).parent != Path(folder)]
     monos = artifact_sweep.load_monos([sources[n] for n in names])
     out = {}
     for n, t in zip(names, tracks):
@@ -84,7 +82,7 @@ def sweep_song(folder: Path, settings: dict) -> dict:
                               'hz': [round(float(f['freq_hz']), 1) for f in found if f.get('freq_hz') is not None]}
         stem['other'] = sorted({f['code'] for f in r['findings'] if f['code'] not in CODES})
         out[n] = stem
-    return {'stems': out, 'error': None, 'nested': nested}
+    return {'stems': out, 'error': None}
 
 
 def _settings(click_ratio_db=None, dropout_drop_db=None) -> dict:
@@ -134,10 +132,6 @@ def main(argv=None) -> int:
         song['seconds'] = round(time.monotonic() - t0, 1)
         report['songs'][title] = song
         print(f'\n{title} ({song["seconds"]} s)' + (f': {song["error"]}' if song['error'] else ''))
-        if song.get('nested'):
-            print(f'  NOTE: {len(song["nested"])} WAV file(s) in subfolders are read as stems too '
-                  f'(the app does the same): {", ".join(song["nested"][:3])}'
-                  + (' ...' if len(song['nested']) > 3 else ''))
         for name, stem in song['stems'].items():
             print(_line(name, stem))
         sys.stdout.flush()
