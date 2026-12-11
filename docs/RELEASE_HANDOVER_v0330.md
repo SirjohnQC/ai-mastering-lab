@@ -1,6 +1,6 @@
 # Handover: hidden-artifact sweep, escape hatch, fair car level (v0.33.0)
 
-Status: prepared, not merged. Measured on 2026-12-10 on the owner's album *All We Know Is Falling*. **The real-audio acceptance (8 checks) has not been run on the final code.** The machine had about 3 GB of free memory and the run needs 8 GB, so per the brief it was stopped, not forced. The last full acceptance run (before R22 to R24) failed only the run-time check (124.6 s against the 120 s gate). Every other check passed. The final code's first run measures 107.3 s.
+Status: prepared, not merged. Measured on 2026-12-10 on the owner's album *All We Know Is Falling*. **The real-audio acceptance passes 8/8 on the final code** (with R26): the first run takes 88.2 s against the 120 s gate, and the mid-range moves -0.87 dB.
 
 ## What the owner sees
 - **LEARNING, one "Hidden artifacts" row per song** (under Spectrum):
@@ -138,41 +138,41 @@ On *Sunrise Always Meant Goodbye* (Hermes off), the report before and after this
 ## Acceptance run (Sunrise Always Meant Goodbye, Hermes off)
 `FRANKENSTEM_ACCEPTANCE=1 PYTHONPATH="$(pwd)/src" python -m pytest tests/test_premaster_acceptance.py -q -s -p no:cacheprovider`
 
-Last full run: 2026-12-10, before R22 to R24, with `click_ratio_db` 45. Thresholds are the spec's and were not changed.
+Final run: 2026-12-10, on the final code (R22 to R26, `click_ratio_db` 45), with about 15 GB free. **8 passed** in 199.5 s. The thresholds are the spec's and were not changed.
 
 | Check | Target | Result |
 |---|---|---|
 | Mode | `full` | `full` |
-| Balanced premix 300 Hz-2 kHz, After vs Before | down 0.5 to 2.5 dB | -0.87 dB |
+| Balanced premix 300 Hz-2 kHz, After vs Before | down 0.5 to 2.5 dB | **-0.87 dB** |
 | Lead vocal print L/R correlation | below 0.98 | 0.9691 |
 | Bass print at 1.25 kHz and above | down 10 dB or more | -17.93 dB |
 | Other | muted | -240 dBFS |
-| Second run (same cache) | under 10 s | 0.05 s |
-| First run | under 120 s | **124.6 s: fail** (the fix is R22, below) |
+| Second run (same cache) | under 10 s | 0.03 s |
+| First run | under 120 s | **88.2 s** |
 | Stem files unchanged | yes | yes |
 
-Hermes on (reported, not gated): mid-range -0.74 dB, lead vocal correlation 0.9971, 145.2 s.
+Hermes on (reported, not gated): mid-range -0.74 dB, lead vocal correlation 0.9971, 105.1 s.
 
-After R22, a stage-timed first run on the final thresholds took 107.3 s. The pre-master report was identical before and after R22. The 8-check run itself has to be repeated with 8 GB free.
+The run before R22 failed only the first-run check (124.6 s). The stage-timed run above (107.3 s) was made while the machine was busy with other jobs. This 88.2 s run had memory free.
 
 ## Tests
-- `python -m pytest tests -q --ignore=tests/test_album_candidates.py`: 79 failed, 1179 passed, 8 skipped, 6 errors. The failures are the pre-existing baseline (79 failed, 6 errors), none new.
+- `python -m pytest tests -q --ignore=tests/test_album_candidates.py`: 79 failed, 1180 passed, 8 skipped, 6 errors (after R26). The failures are the pre-existing baseline (79 failed, 6 errors), none new.
 - New in this step:
   - car level matched to the target, and the target is part of the cache key;
   - "hear it" uses the pre-master's matched level, and keeps the master's level without one;
   - a phrase gap with a fade, and a stem near its noise floor, give no dropout;
   - an abrupt 100 ms hole in a held 41 Hz bass note is a dropout;
   - a click under 5 ms from the end is dropped, and one 8 ms from the end is judged on the tail that is there;
-  - the sweep CLI reads a project, a stems root and a song folder, and never writes.
+  - the sweep CLI reads a project, a stems root and a song folder, and never writes;
+  - a song's stems are only the WAV files directly in its folder; a `READY FOR M/` subfolder with bounces, a Stereo Out and a premaster is ignored, by the mix and by the out-of-date check (R26).
 
 ## Known limits
 - No listening has been done on any finding. Every number above comes from inspecting the signal.
 - Only `.wav` files count as stems (R26).
 - Whistle counts of up to 14 per song are untuned.
-- The 63 s run-time target from the design is not met (about 107 s). It stays under the 120 s gate.
+- The 63 s run-time target from the design is not met (88 to 107 s). It stays under the 120 s gate.
 
 ## Next step for the owner
-0. Free memory (at least 8 GB; a process called "Discovery-d" was using about 9 GB). Then run `FRANKENSTEM_ACCEPTANCE=1 PYTHONPATH="$(pwd)/src" python -m pytest tests/test_premaster_acceptance.py -q -s -p no:cacheprovider` and check it says **8 passed**.
 1. Before producing **Voicemail From 2004**, keep only one of `7 Other.wav` and `7 Other (fix).wav` directly in its song folder (see "Before you produce"). Subfolders such as `READY FOR M/` are no longer read.
 2. In ALBUM, produce *Sunrise Always Meant Goodbye* with the AI pre-master on.
 3. Open LEARNING. If the Hidden artifacts row shows a ⚠, press **▶ Listen** on one and say whether you hear it. If it is ✅, listen instead to *Not How things should go*, lead vocal, at 2:57.56. That is the one click the sweep still finds on the album.
