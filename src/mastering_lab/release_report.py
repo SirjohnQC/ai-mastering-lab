@@ -414,9 +414,9 @@ _PRODUCE_AGAIN = ('produis à nouveau pour vérifier les stems', 'produce again 
 _PREMASTER_OFF = ('le pré-master IA est désactivé pour cet album : active-le dans ALBUM, puis produis à nouveau',
                   'the AI pre-master is off for this album: turn it on in ALBUM, then produce again')
 _PREMASTER_OFF_SONG = ('pré-master désactivé pour cette chanson (tu as préféré Avant) : '
-                       'réactive-le dans ALBUM pour vérifier les stems',
+                       'les stems n\'ont pas été vérifiés, écoute-les toi-même avant la sortie',
                        'pre-master off for this song (you preferred Before): '
-                       'turn it back on in ALBUM to check the stems')
+                       'the stems were not checked, listen to them yourself before release')
 _GROUP = {'not_checked': 0, 'stem': 1, 'master': 2}     # error lines, then stems, then the master
 
 

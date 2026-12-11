@@ -126,8 +126,11 @@ def test_hidden_artifacts_says_off_for_this_song():
                            [click])
     assert row['state'] == 'not_checked'
     assert row['reason'] == (
-        'pré-master désactivé pour cette chanson (tu as préféré Avant) : réactive-le dans ALBUM pour vérifier les stems',
-        'pre-master off for this song (you preferred Before): turn it back on in ALBUM to check the stems')
+        'pré-master désactivé pour cette chanson (tu as préféré Avant) : les stems n\'ont pas été vérifiés, '
+        'écoute-les toi-même avant la sortie',
+        'pre-master off for this song (you preferred Before): the stems were not checked, '
+        'listen to them yourself before release')
+    assert 'ALBUM' not in row['reason'][0] and 'ALBUM' not in row['reason'][1]   # R32: not the switch
     assert [line['en'] for line in row['lines']] == ['Master: click']   # the master check still runs
     album_off = hidden_artifacts({'album_premaster': {'enabled': False}}, None)
     assert album_off['reason'][1] == 'the AI pre-master is off for this album: turn it on in ALBUM, then produce again'
