@@ -355,3 +355,40 @@ def test_hidden_artifacts_row_plays_the_stored_print(tmp_path, qapp, monkeypatch
     page.blocks[track['path']].artifact_buttons[0].click()
     assert calls == [str(tmp_path / 'stem-0-print.wav')]
     page.close()
+
+
+def test_hear_in_car_uses_the_premaster_matched_level(tmp_path, qapp, monkeypatch):
+    from mastering_lab import learning_ui
+    from tests.test_learning_ui import FakePlayer
+    extra = _swept(tmp_path, {'Lead': []}, loudness={'matched_lufs': -18.5})
+    track, h, reports = setup(tmp_path, result_extra=extra)
+    calls = []
+
+    def fake_prepare(song, reference, settings, cache_dir, **kw):
+        calls.append(kw.get('target_lufs'))
+        return {'song': tmp_path / 's.wav'}
+    monkeypatch.setattr(learning_ui, 'prepare_car_pair', fake_prepare)
+    (tmp_path / 'missing_ref.mp3').write_bytes(b'x')  # the library's reference, so it can be signed
+    page = page_for(tmp_path, reports)
+    page._player_factory = FakePlayer
+    page.blocks[track['path']].hear_button.click()
+    assert calls == [-18.5]
+    page.close()
+
+
+def test_hear_in_car_without_premaster_keeps_the_master_level(tmp_path, qapp, monkeypatch):
+    from mastering_lab import learning_ui
+    from tests.test_learning_ui import FakePlayer
+    track, h, reports = setup(tmp_path)
+    calls = []
+
+    def fake_prepare(song, reference, settings, cache_dir, **kw):
+        calls.append(kw.get('target_lufs'))
+        return {'song': tmp_path / 's.wav'}
+    monkeypatch.setattr(learning_ui, 'prepare_car_pair', fake_prepare)
+    (tmp_path / 'missing_ref.mp3').write_bytes(b'x')  # the library's reference, so it can be signed
+    page = page_for(tmp_path, reports)
+    page._player_factory = FakePlayer
+    page.blocks[track['path']].hear_button.click()
+    assert calls == [None]
+    page.close()

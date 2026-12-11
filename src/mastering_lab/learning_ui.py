@@ -136,19 +136,27 @@ class ReleaseReportWorker(QThread):
         self.done.emit()
 
 
+def _matched_lufs(track) -> float | None:
+    """The pre-master's Before/After matched loudness for `track`, or None without one."""
+    report = ((track or {}).get('result') or {}).get('album_premaster')
+    match = report.get('loudness_match') if isinstance(report, dict) else None
+    target = match.get('matched_lufs') if isinstance(match, dict) else None
+    return float(target) if isinstance(target, (int, float)) and not isinstance(target, bool) else None
+
+
 class CarPairWorker(QThread):
     """Prepares the car-simulated excerpt pair; the page loads and plays it on the GUI thread."""
     done = Signal(str, str, object, str)  # track path, wanted source, pair or None, error
 
-    def __init__(self, track_path, source, song, reference, settings, cache_dir, parent=None):
+    def __init__(self, track_path, source, song, reference, settings, cache_dir, parent=None, target_lufs=None):
         super().__init__(parent)
-        self.args = (track_path, source, song, reference, settings, cache_dir)
+        self.args = (track_path, source, song, reference, settings, cache_dir, target_lufs)
         self.stop = threading.Event()
 
     def run(self):
-        track_path, source, song, reference, settings, cache_dir = self.args
+        track_path, source, song, reference, settings, cache_dir, target_lufs = self.args
         try:
-            pair, error = prepare_car_pair(song, reference, settings, cache_dir), ''
+            pair, error = prepare_car_pair(song, reference, settings, cache_dir, target_lufs=target_lufs), ''
         except Exception as exc:  # unreadable file, missing FFmpeg, disk full...
             pair, error = None, str(exc) or type(exc).__name__
         if not self.stop.is_set():
@@ -999,6 +1007,7 @@ class LearningPage(QWidget):
         reference = self._car_reference()  # None: the song is heard alone
         if not master or (source == 'reference' and reference is None):
             return
+        target = _matched_lufs(track)  # heard at the Before/After level when there is a pre-master
         self._car_error = ''
         try:
             if source == 'plain':  # the master as-is: nothing to prepare
@@ -1006,7 +1015,7 @@ class LearningPage(QWidget):
             else:
                 key = (track_path, file_signature(master), reference,
                        file_signature(reference) if reference else '',
-                       json.dumps(self.settings, sort_keys=True))
+                       json.dumps(self.settings, sort_keys=True), target)
         except OSError as exc:
             self._car_error = str(exc)
             self._update(library=False, emit=False)
@@ -1019,7 +1028,7 @@ class LearningPage(QWidget):
             self._on_car_ready(track_path, source, {'plain': Path(master)}, '')
             return
         worker = CarPairWorker(track_path, source, master, reference, copy.deepcopy(self.settings),
-                               self.root / 'output' / 'learning_cache', self)
+                               self.root / 'output' / 'learning_cache', self, target_lufs=target)
         worker.done.connect(self._on_car_ready)  # bound method: runs on the GUI thread
         self._car_worker, self._car_preparing, self._car_pending = worker, True, key
         self._update(library=False, emit=False)
@@ -1066,10 +1075,7 @@ class LearningPage(QWidget):
             block.artifact_phase[line_index] = 1 if stem_line and master else 0
         at_s = line.get('at_s')
         at_s = 1.5 if at_s is None else float(at_s)   # "all along": the first 4 s
-        report = (block.track.get('result') or {}).get('album_premaster')
-        match = report.get('loudness_match') if isinstance(report, dict) else None
-        target = match.get('matched_lufs') if isinstance(match, dict) else None
-        target = float(target) if isinstance(target, (int, float)) and not isinstance(target, bool) else None
+        target = _matched_lufs(block.track)
         self._car_error = ''
         try:
             key = (track_path, 'excerpt', str(path), at_s, target, file_signature(path))

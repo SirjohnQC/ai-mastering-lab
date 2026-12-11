@@ -134,3 +134,29 @@ def test_attenuation_is_capped_for_a_very_quiet_reference(tmp_path):
     b, _ = sf.read(str(pair['reference']))
     assert SILENCE_FLOOR < lufs(b, ra) < -55  # reference really is quiet but not skipped
     assert lufs(a0, ra) - lufs(a, ra) <= MAX_MATCH_ATTENUATION_DB + 0.1
+
+
+def test_car_pair_song_only_matched_to_target(tmp_path, monkeypatch):
+    from mastering_lab import learning_player
+    song = tmp_path / 'song.wav'
+    sf.write(str(song), tone(20, 22050, 0.5), 22050)
+    heard = []
+
+    def spy(audio, rate, system, settings, noise=True):
+        heard.append((audio.copy(), rate))
+        return audio  # what goes in is what the car hears before its noise
+    monkeypatch.setattr(learning_player, 'simulate', spy)
+    pair = prepare_car_pair(song, None, DEFAULT_SETTINGS, tmp_path / 'cache', target_lufs=-20.0)
+    assert set(pair) == {'song'}
+    audio, rate = heard[0]
+    assert abs(lufs(audio, rate) - -20.0) < 0.5
+
+
+def test_car_pair_target_is_part_of_the_cache_key(tmp_path):
+    song = tmp_path / 'song.wav'
+    sf.write(str(song), tone(10, 22050, 0.3), 22050)
+    cache = tmp_path / 'cache'
+    plain = prepare_car_pair(song, None, DEFAULT_SETTINGS, cache)
+    matched = prepare_car_pair(song, None, DEFAULT_SETTINGS, cache, target_lufs=-20.0)
+    other = prepare_car_pair(song, None, DEFAULT_SETTINGS, cache, target_lufs=-14.0)
+    assert len({plain['song'], matched['song'], other['song']}) == 3

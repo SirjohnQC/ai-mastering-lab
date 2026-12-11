@@ -52,9 +52,11 @@ def _resample(audio: np.ndarray, from_rate: int, to_rate: int) -> np.ndarray:
     return resample_poly(audio, to_rate // g, from_rate // g, axis=0).astype(np.float32)
 
 
-def _cache_key(paths: list, seconds: float, settings: dict) -> str:
+def _cache_key(paths: list, seconds: float, settings: dict, target_lufs: float | None = None) -> str:
     parts = [file_signature(p) if p is not None else 'none' for p in paths]
     parts += [repr(float(seconds)), json.dumps(settings.get('car', settings), sort_keys=True)]
+    if target_lufs is not None:  # old keys stay valid for the unmatched pair
+        parts.append(f'target={float(target_lufs)!r}')
     return hashlib.sha256('|'.join(parts).encode('utf-8')).hexdigest()[:24]
 
 
@@ -64,17 +66,21 @@ def _write(path: Path, audio: np.ndarray, rate: int) -> None:
     os.replace(tmp, path)
 
 
-def prepare_car_pair(song_master, reference, settings: dict, cache_dir, *, seconds: float = 60.0) -> dict:
+def prepare_car_pair(song_master, reference, settings: dict, cache_dir, *, seconds: float = 60.0,
+                     target_lufs: float | None = None) -> dict:
     """Excerpt, car-simulate and loudness-match the song and the reference.
 
     Returns {'song': wav, 'reference': wav}; with reference=None only {'song': wav}.
     The excerpt is the song's loudest `seconds`; the reference starts at the same relative position.
-    Both come out at the song's sample rate and with the same length. The louder one is
-    attenuated to the quieter (after simulation). Cached by file signatures, seconds and car settings.
+    Both come out at the song's sample rate and with the same length. With `target_lufs` (the
+    pre-master's Before/After level), each excerpt is first gained to that integrated loudness,
+    before the car simulation, so the road noise stays relative to the music. The louder one is
+    then attenuated to the quieter (after simulation). Cached by file signatures, seconds, car
+    settings and the target.
     """
     cache = Path(cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
-    key = _cache_key([song_master, reference], seconds, settings)
+    key = _cache_key([song_master, reference], seconds, settings, target_lufs)
     out = {'song': cache / f'{key}_song.wav'}
     if reference is not None:
         out['reference'] = cache / f'{key}_reference.wav'
@@ -94,6 +100,10 @@ def prepare_car_pair(song_master, reference, settings: dict, cache_dir, *, secon
         ref_excerpt = _resample(ref[ref_start:ref_start + ref_len], ref_rate, rate)
         length = min(length, len(ref_excerpt))
         excerpt, ref_excerpt = excerpt[:length], ref_excerpt[:length]
+    if target_lufs is not None:
+        excerpt = _match_level(excerpt, rate, target_lufs)
+        if ref_excerpt is not None:
+            ref_excerpt = _match_level(ref_excerpt, rate, target_lufs)
     heard = {'song': simulate(excerpt, rate, 'car', settings, noise=True)}
     if ref_excerpt is not None:
         heard['reference'] = simulate(ref_excerpt, rate, 'car', settings, noise=True)
@@ -117,6 +127,14 @@ def _excerpt_level(audio: np.ndarray, rate: int) -> float:
         rms = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) if len(audio) else 0.0
         return 20 * math.log10(max(rms, 1e-9))
     return _loudness(audio, rate)
+
+
+def _match_level(audio: np.ndarray, rate: int, target_lufs: float) -> np.ndarray:
+    """`audio` gained to `target_lufs` (RMS under 0.4 s); (near) silence is left as it is."""
+    level = _excerpt_level(audio, rate)
+    if level <= SILENCE_FLOOR:   # never turn (near) silence up to the target
+        return audio
+    return (audio * np.float32(10 ** ((float(target_lufs) - level) / 20))).astype(np.float32)
 
 
 def prepare_excerpt(path, at_s: float, cache_dir, *, before_s: float = 1.5, after_s: float = 2.5,
@@ -149,9 +167,7 @@ def prepare_excerpt(path, at_s: float, cache_dir, *, before_s: float = 1.5, afte
         raise ValueError('The excerpt is empty: the time is past the end of the file.')
     audio = np.ascontiguousarray(audio, dtype=np.float32)
     if target_lufs is not None:
-        level = _excerpt_level(audio, rate)
-        if level > SILENCE_FLOOR:   # never turn (near) silence up to the target
-            audio = audio * np.float32(10 ** ((float(target_lufs) - level) / 20))
+        audio = _match_level(audio, rate, target_lufs)
     peak = float(np.max(np.abs(audio))) if audio.size else 0.0
     ceiling = 10 ** (EXCERPT_PEAK_DBFS / 20)
     if peak > ceiling:
