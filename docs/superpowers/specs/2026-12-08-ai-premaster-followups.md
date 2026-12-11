@@ -4,13 +4,13 @@ Parked by Ruling R38 at the end of the step 2 work (2026-12-10). Carry into step
 
 ## Owner listening check (2026-12-10)
 - Owner: master sounds best, the pre-master difference is very subtle. A stronger pre-master could be considered later.
-- LEARNING 'hear it' plays the loudest 60 s of the master through the car sim, about 3 dB louder than Before/After. That makes it sound harsher; consider loudness-matching it to Before/After.
+- LEARNING 'hear it' plays the loudest 60 s of the master through the car sim, about 3 dB louder than Before/After. That makes it sound harsher; consider loudness-matching it to Before/After. **Done in v0.33.0:** when the song has a pre-master, 'hear it' gains the excerpt to the Before/After matched loudness before the car simulation (`prepare_car_pair(..., target_lufs=...)`).
 - ALBUM showed a stale 'Run the check for Kids In Love' (a song not in the album) and 'Ready to upload: 0 of 4' with 1 song. Investigate.
 - Pro-DS is unused until a calibration step measures its matched threshold (R36).
 - With Hermes on, the lead vocal width barely changes (corr 0.997): Hermes scales width down.
 
 ## Minor findings from the final re-review
-- m1: when nothing was printed, the card says "not kept (whole-mix check)" and "read why", but "What was done" has no line explaining why (album_studio_ui.py:1568, release_report.py:246).
+- m1: when nothing was printed, the card says "not kept (whole-mix check)" and "read why", but "What was done" has no line explaining why (album_studio_ui.py:1568, release_report.py:246). **Done in v0.33.0:** "What was done" now says "Pre-master not kept: <the whole-mix check's reason>" (`premaster_done`, test `test_premaster_done_explains_not_kept`).
 - m2: flipping the pre-master switch doesn't redraw the cards (album_studio_ui.py:1600).
 - m3: the stale reason always says "plugins or rules changed", even for a v0.31 master or one made with the switch off.
 - m4: the stale check runs for every card on every redraw, uncached, on the UI thread (cheap: file stats and small JSON reads).

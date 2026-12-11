@@ -29,6 +29,9 @@ LEAD_CORR_MAX = 0.98                              # lead vocal after-print L/R c
 BASS_BLEED_DROP_MIN_DB = 10.0                     # bass after-print energy >= 1.25 kHz
 FIRST_RUN_MAX_S = 120.0
 CACHED_RUN_MAX_S = 10.0
+# v0.33.0 budget: the v0.32.0 first run (48.5 s) x 1.3 for the artifact sweep. Reported, not
+# gated: another machine's speed differs; FIRST_RUN_MAX_S stays the gate.
+FIRST_RUN_BUDGET_S = 48.5 * 1.3
 
 
 # ---- measures (mirroring output/step2-spike/stem_listen.py) ------------------------------
@@ -162,6 +165,9 @@ def _print_numbers(out):
                                         if k != 'stem_thresholds'}, default=str))
         print(_summary(rep) if rep.get('stems') else f'  error: {rep.get("error")}')
     first, herm = out['first']['report'], out['hermes']['report']
+    wall = out['first']['wall_s']
+    print(f"\n=== first run time: {wall:.1f} s, budget {FIRST_RUN_BUDGET_S:.1f} s "
+          f"({'within' if wall <= FIRST_RUN_BUDGET_S else 'OVER'} budget; reported, not gated) ===")
     print('\n=== what Hermes changed vs rule defaults ===')
     if first.get('stems') and herm.get('stems'):
         for name in first['stems']:

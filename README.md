@@ -4,7 +4,7 @@
 
 # FRANKENSTEM · AI Mastering Lab
 
-A local Windows studio for stem mixing, comparing alternatives, technical mastering and album preparation. The current desktop application reports **v0.32.0**. Audio processing uses Python, FFmpeg and an optional native JUCE/VST3 host; local Ollama models provide optional advice.
+A local Windows studio for stem mixing, comparing alternatives, technical mastering and album preparation. The current desktop application reports **v0.33.0**. Audio processing uses Python, FFmpeg and an optional native JUCE/VST3 host; local Ollama models provide optional advice.
 
 ## Start with the music
 
@@ -32,11 +32,15 @@ python scripts/desktop.py
 
 Install FFmpeg and make `ffmpeg`/`ffprobe` available on PATH for mastering and audio conversion. Build the native host and configure installed, licensed plugins for the VST3 features; see [native build instructions](native/README.md). Pro-Q 4/Pro-C 3 workflows require compatible installed plugins and, for calibrated compression previews, local calibration. Ollama is optional for advice; availability of each audio operation depends on its local tools.
 
-This is a source checkout workflow. The desktop and package versions are both `0.32.0`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
+This is a source checkout workflow. The desktop and package versions are both `0.33.0`. The startup loading card displays the FRANKENSTEM logo and version; the main workspace keeps a simple text heading.
 
 ## AI pre-master per stem (v0.32.0)
 
 In ALBUM, the **AI pre-master** switch (on by default) cleans each stem before the mix: low cuts, ring notches, de-harsh, bass bleed low-pass, light saturation, compression, expansion and vocal width, with Hermes choosing within fixed limits. Your real FabFilter plugins render each move once their startup check passes; otherwise a stand-in does. A judge keeps only the fixes that measure better, and **Before/After** plays the balanced premix without and with the pre-master at the same loudness. Your stem files are never changed. With the switch off, songs are produced as in v0.31.0. See [the release notes](docs/RELEASE_PREMASTER_v0320.md).
+
+## Hidden artifacts, escape hatch and fair car level (v0.33.0)
+
+The pre-master now sweeps every stem for hidden artifacts: clicks, dropouts, rings and vocal whistles. It fixes what its tools can (notch, de-click, cut). It leaves a stem untouched if its print would add an artifact. Anything it cannot fix is written to the song's repair markers as "Regenerate that bit in Suno". In LEARNING, a **Hidden artifacts** row lists what is left, with **▶ Listen** (the stem print, then the master, at the Before/After loudness). If you pick **Before**, the Next step offers **Produce this song without the pre-master**. The car "hear it" now plays at the same loudness as Before/After. `python scripts/sweep_album.py <stems root>` lists every finding per song and stem, without writing anything. Note: a song folder's subfolders are read as stems too. See [the release notes](docs/RELEASE_HANDOVER_v0330.md).
 
 ## Analyze, fix and learn from your ratings
 
