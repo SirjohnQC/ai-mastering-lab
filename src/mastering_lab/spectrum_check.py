@@ -444,20 +444,26 @@ def _check_ultrasonic(m: dict, cfg: dict) -> list[dict]:
 
 # ---------------------------------------------------------------- entry points
 
-def scan_spectrum(path: str | Path, spectrum: dict) -> dict:
-    """Findings for one master WAV. Raises ValueError for unreadable or too-short audio."""
+def scan_spectrum(path: str | Path, spectrum: dict, *, keep_click_events: bool = False) -> dict:
+    """Findings for one master WAV. Raises ValueError for unreadable or too-short audio.
+    keep_click_events adds 'click_events' (every click, strongest first) for the sweep."""
     cfg = {**DEFAULT_SETTINGS['spectrum'], **(spectrum or {})}
     m = _measure(path, cfg)
     active = m['rms_db'] > cfg['active_floor_dbfs']
     findings = _check_dc(m, cfg) + _check_rumble(m, cfg)
+    events = []
     if active.any():
         hum, hum_freqs = _check_hum(m, cfg, active)
         findings += hum + _check_resonances(m, cfg, active, hum_freqs)
         findings += _check_cutoff(m, cfg) + _check_ultrasonic(m, cfg)
-        from .artifact_sweep import find_clicks  # lazy: artifact_sweep imports this module
+        from .artifact_sweep import click_events, click_finding  # lazy: it imports this module
         data, rate = sf.read(str(path), dtype='float32', always_2d=True)
-        findings += find_clicks(data, rate, cfg)
-    return {'sample_rate': m['rate'], 'duration_s': round(m['duration_s'], 3), 'findings': findings}
+        events = click_events(data, rate, cfg)
+        findings += click_finding(events, cfg['click_max_findings'])
+    out = {'sample_rate': m['rate'], 'duration_s': round(m['duration_s'], 3), 'findings': findings}
+    if keep_click_events:
+        out['click_events'] = events
+    return out
 
 
 def format_finding(f: dict) -> str:

@@ -32,10 +32,11 @@ DEFAULT_SETTINGS: dict = {
                  'cutoff_min_hz': 15000.0, 'cutoff_max_hz': 20000.0, 'cutoff_drop_db': 30.0,
                  'cutoff_width_hz': 500.0, 'ultrasonic_hz': 20000.0, 'ultrasonic_rel_db': -40.0,
                  'active_floor_dbfs': -60.0,
-                 'click_hp_hz': 2000.0, 'click_ratio_db': 30.0, 'click_max_ms': 3.0,
+                 'click_hp_hz': 2000.0, 'click_ratio_db': 45.0, 'click_max_ms': 3.0,
                  'click_merge_ms': 10.0, 'click_median_ms': 50.0, 'click_max_findings': 3,
                  'dropout_frame_ms': 10.0, 'dropout_drop_db': 35.0, 'dropout_min_ms': 20.0,
-                 'dropout_max_ms': 500.0, 'dropout_context_s': 1.0, 'dropout_others_db': 6.0},
+                 'dropout_max_ms': 500.0, 'dropout_context_s': 1.0, 'dropout_others_db': 6.0,
+                 'dropout_context_min_dbfs': -50.0, 'dropout_edge_ms': 5.0},
 }
 
 

@@ -1,5 +1,6 @@
 """Task 4 (v0.33.0): the stem artifact sweep inside run_premaster. Synthetic stems, a fake
 runner and a fake mixer (same fixtures as tests/test_premaster.py). No host, no plugins."""
+import json
 import threading
 from pathlib import Path
 
@@ -280,6 +281,12 @@ def test_declick_fixes_every_click_not_only_the_shown_three(tmp_path):
         i = int(s * SR)
         v[i:i + k] += click
     _write(song['folder'], 'Lead Vocals', v[:, None])
+    # These synthetic clicks are about 47 dB over the bed: pin the v0.33.0 threshold the test
+    # was written for, so the de-click mechanics stay tested whatever the default becomes.
+    from mastering_lab.learning_simulate import settings_path
+    path = settings_path(song['root'])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({'spectrum': {'click_ratio_db': 30.0}}), encoding='utf-8')
     prepared, report = _run(song)
     lead = report['stems']['Lead Vocals']
     dec = [a for a in lead['applied'] if a['action'] == 'declick']

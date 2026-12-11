@@ -91,6 +91,58 @@ def test_dropout_others_shorter_or_mono():
     assert isinstance(aw.find_dropouts(x, others, SR, CFG), list)
 
 
+def test_phrase_gap_with_a_fade_is_not_dropout():
+    # R23: a phrase that fades out over 60 ms and back in is sung, not a hole.
+    x = _base()
+    a, b, fade = int(4.0 * SR), int(4.1 * SR), int(0.06 * SR)
+    x[a - fade:a, :] *= np.linspace(1, 0, fade)[:, None]
+    x[a:b, :] = 0
+    x[b:b + fade, :] *= np.linspace(0, 1, fade)[:, None]
+    assert aw.find_dropouts(x, _steady_others(len(x)), SR, CFG) == []
+
+
+def test_stem_near_its_noise_floor_is_not_dropout():
+    # R23: a stem playing around -60 dBFS: an abrupt hole in it is below what can be heard.
+    x = _base() * _db(-42)
+    x[int(4.0 * SR):int(4.1 * SR), :] = 0
+    assert aw.find_dropouts(x, _steady_others(len(x)), SR, CFG) == []
+
+
+def test_abrupt_hole_in_a_sustained_bass_is_a_dropout():
+    # R23: a real 100 ms hole in a held low note is still found (the zero crossings of a
+    # 41 Hz note are no "fall").
+    n = int(8.0 * SR)
+    t = np.arange(n) / SR
+    bass = _db(-12) * np.sin(2 * np.pi * 41.2 * t)
+    x = np.stack([bass, bass], axis=1)
+    x[int(4.0 * SR):int(4.1 * SR), :] = 0
+    found = aw.find_dropouts(x, _steady_others(len(x)), SR, CFG)
+    assert len(found) == 1 and found[0]['code'] == 'dropout'
+    a, b = found[0]['times'][0]
+    assert 3.95 <= a and b <= 4.15
+
+
+def _click_at_end(before_end_ms):
+    x = _base(seconds=4.0)
+    n = int(0.002 * SR)
+    shape = 0.5 * np.exp(-np.arange(n) / (0.0005 * SR))
+    i = len(x) - int(before_end_ms / 1000 * SR)
+    x[i:i + n, :] += shape[:min(n, len(x) - i), None]
+    return x
+
+
+def test_click_too_close_to_the_file_end_is_dropped():
+    # R24: under 5 ms of audio after it: nothing to judge its tail on.
+    assert aw.find_clicks(_click_at_end(4.0), SR, CFG) == []
+
+
+def test_click_near_the_file_end_is_judged_on_the_tail_there():
+    # R24: 8 ms before the end, the 3-10 ms tail runs past the end: the 3-6 ms that exist
+    # are quiet, so it is a click.
+    found = aw.find_clicks(_click_at_end(8.0), SR, CFG)
+    assert len(found) == 1 and abs(found[0]['times'][0][0] - (4.0 - 0.008)) < 0.005
+
+
 def test_sweep_stem_error_is_reported(tmp_path):
     r = aw.sweep_stem(tmp_path / 'nope.wav', {'spectrum': CFG})
     assert r['findings'] == []

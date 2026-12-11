@@ -1,6 +1,8 @@
 """Short-event detectors (clicks, dropouts, whistles) and the per-stem artifact sweep."""
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import soundfile as sf
 from scipy.ndimage import median_filter
@@ -16,8 +18,11 @@ LEVEL_EPS = 1e-9
 MEDIAN_FLOOR = 1e-5                # |diff| floor so digital silence never reads as a click
 TAIL_MAX_DB = 10.0                 # 3-10 ms after a click the level must be back near the background
 TAIL_FROM_MS, TAIL_TO_MS = 3.0, 10.0
+TAIL_MIN_MS = 5.0                  # less audio than this after a click: dropped, not judged
 ACTIVE_RANGE_DB = 40.0
 OTHERS_ACTIVE_DBFS = -60.0         # other stems must be audible for a dropout to count
+EDGE_ENV_MS = 10.0                 # peak envelope for the fall into a gap (flat down to ~20 Hz)
+EDGE_LOOK_MS = 100.0               # how far before a gap its "before" level is read
 
 SUGGESTIONS = {
     'click': ('Régénère ce passage dans Suno, ou laisse l\'IA l\'enlever (anti-clic).',
@@ -63,7 +68,8 @@ def _mono(x: np.ndarray) -> np.ndarray:
 
 # ---------------------------------------------------------------- clicks
 
-def find_clicks(x: np.ndarray, sr: int, cfg: dict) -> list[dict]:
+def click_events(x: np.ndarray, sr: int, cfg: dict) -> list[tuple]:
+    """Every click as (ratio dB, start s, end s), strongest first."""
     cfg = _cfg(cfg)
     x = np.asarray(x, dtype=np.float64)
     if x.ndim == 1:
@@ -94,16 +100,23 @@ def find_clicks(x: np.ndarray, sr: int, cfg: dict) -> list[dict]:
     for a, b in _runs(flagged, gap):
         if b - a + 1 > max_len:
             continue
+        if n - (b + 1) < TAIL_MIN_MS / 1000 * sr:
+            continue                                   # at the file's very end: can't be judged (R24)
         t0, t1 = b + 1 + int(TAIL_FROM_MS / 1000 * sr), b + 1 + int(TAIL_TO_MS / 1000 * sr)
-        if t1 <= n:
-            tail = max(float(d[t0:t1].mean() / m[a]) for d, m in zip(diffs, meds))
-            if 20 * np.log10(max(tail, LEVEL_EPS)) > TAIL_MAX_DB:
-                continue                               # energy goes on: a hit, not a click
+        t1 = min(t1, n)                                # near the end: the tail that is there
+        tail = max(float(d[t0:t1].mean() / m[a]) for d, m in zip(diffs, meds))
+        if 20 * np.log10(max(tail, LEVEL_EPS)) > TAIL_MAX_DB:
+            continue                                   # energy goes on: a hit, not a click
         events.append((float(ratio[a:b + 1].max()), a / sr, b / sr))
+    events.sort(reverse=True)
+    return events
+
+
+def click_finding(events: list[tuple], max_findings) -> list[dict]:
+    """The one click finding for `events` (strongest first), showing the strongest few."""
     if not events:
         return []
-    events.sort(reverse=True)
-    keep = sorted(events[:int(cfg['click_max_findings'])], key=lambda e: e[1])
+    keep = sorted(events[:int(max_findings)], key=lambda e: e[1])
     times = [[a, b] for _, a, b in keep]
     text = _at_text(times)
     if len(events) > len(keep):
@@ -118,11 +131,40 @@ def find_clicks(x: np.ndarray, sr: int, cfg: dict) -> list[dict]:
     return [finding]
 
 
+def find_clicks(x: np.ndarray, sr: int, cfg: dict) -> list[dict]:
+    cfg = _cfg(cfg)
+    return click_finding(click_events(x, sr, cfg), cfg['click_max_findings'])
+
+
 # ---------------------------------------------------------------- dropouts
 
 def _frame_db(x: np.ndarray, frame: int, nframes: int) -> np.ndarray:
     seg = x[:nframes * frame].reshape(nframes, frame)
     return 20 * np.log10(np.sqrt((seg ** 2).mean(axis=1)) + LEVEL_EPS)
+
+
+def _fall_ms(x: np.ndarray, s: int, e: int, sr: int) -> float:
+    """How long the stem takes to fall from its level before the gap [s, e) to the gap's own
+    level, in ms, read on a short peak envelope (so a low note's zero crossings are no fall)."""
+    from scipy.ndimage import maximum_filter1d
+    x = np.asarray(x, dtype=np.float64)
+    mag = np.abs(x) if x.ndim == 1 else np.abs(x).max(axis=1)
+    w = max(1, int(round(EDGE_ENV_MS / 1000 * sr)))
+    lo = max(0, s - int(round(EDGE_LOOK_MS / 1000 * sr)))
+    seg = mag[lo:min(mag.size, e + w)]
+    env = 20 * np.log10(maximum_filter1d(seg, size=w, mode='nearest') + LEVEL_EPS)
+    s, e = s - lo, e - lo
+    before = env[:max(1, s - w)]
+    top = float(np.median(before))
+    bottom_at = s + int(np.argmin(env[s:e])) if e > s else s
+    bottom = float(env[bottom_at])
+    high = np.flatnonzero(env[:bottom_at + 1] >= top - 6.0)
+    if not high.size:
+        return float('inf')
+    i_hi = int(high[-1])
+    low = np.flatnonzero(env[i_hi:bottom_at + 1] <= bottom + 6.0)
+    i_lo = i_hi + int(low[0]) if low.size else bottom_at
+    return (i_lo - i_hi) / sr * 1000
 
 
 def find_dropouts(x: np.ndarray, others: np.ndarray | None, sr: int, cfg: dict) -> list[dict]:
@@ -158,6 +200,12 @@ def find_dropouts(x: np.ndarray, others: np.ndarray | None, sr: int, cfg: dict) 
             continue
         if abs(np.median(odb[span]) - np.median(octx[span])) > cfg['dropout_others_db']:
             continue                                   # the others stopped too: planned
+        side = 3                                       # R23: the stem plays on both sides
+        if min(db[max(0, a - side):a].max(initial=-np.inf),
+               db[b + 1:b + 1 + side].max(initial=-np.inf)) < cfg['dropout_context_min_dbfs']:
+            continue                                   # near its own noise floor: not a hole
+        if _fall_ms(x, a * frame, (b + 1) * frame, sr) > cfg['dropout_edge_ms']:
+            continue                                   # a fade or a phrase end, not a cut
         found.append((float(ctx[span].mean() - db[span].mean()), a * frame / sr, (b + 1) * frame / sr))
     if not found:
         return []
@@ -190,37 +238,85 @@ def _whistle_findings(path) -> list[dict]:
 
 # ---------------------------------------------------------------- sweep
 
-def mix_others(paths: list, sr: int, length: int) -> np.ndarray:
-    """Mono sum of the other stems, padded or trimmed to `length`; other rates are skipped."""
+def _read_mono(p):
+    try:
+        data, rate = sf.read(str(p), dtype='float32', always_2d=True)
+    except (RuntimeError, OSError, ValueError):
+        return None
+    return rate, data.mean(axis=1)
+
+
+def load_monos(paths: list) -> dict:
+    """{str(path): (rate, mono)} for the readable ones: read once, then mix_others per stem."""
+    out = {}
+    for p in paths:
+        got = _read_mono(p)
+        if got is not None:
+            out[str(p)] = got
+    return out
+
+
+def mix_others(paths: list, sr: int, length: int, monos: dict | None = None) -> np.ndarray:
+    """Mono sum of the other stems, padded or trimmed to `length`; other rates are skipped.
+    `monos` (from load_monos) saves reading each file again for every stem of a song."""
     total = np.zeros(length, dtype=np.float64)
     for p in paths:
-        try:
-            data, rate = sf.read(str(p), dtype='float32', always_2d=True)
-        except (RuntimeError, OSError, ValueError):
+        got = monos.get(str(p)) if monos is not None else _read_mono(p)
+        if got is None:
             continue
+        rate, mono = got
         if rate != sr:
             continue
-        mono = data.mean(axis=1)[:length]
+        mono = mono[:length]
         total[:mono.size] += mono
     return total
 
 
+RES_ALL = CLICKS_ALL = 1000          # uncapped: every ring and click, not only the shown ones
+
+
 def sweep_stem(path, settings: dict, *, others: np.ndarray | None = None,
                vocal: bool = False) -> dict:
+    """{'findings', 'error', 'click_events'}: click_events lets cap_findings show the strongest
+    clicks of an uncapped sweep without sweeping again."""
     cfg = _cfg((settings or {}).get('spectrum'))
     try:
-        scan = scan_spectrum(path, cfg)
+        scan = scan_spectrum(path, cfg, keep_click_events=True)
         findings = [f for f in scan['findings'] if f['code'] != 'lossy_cutoff']
         data, rate = sf.read(str(path), dtype='float32', always_2d=True)
         findings += find_dropouts(data, others, rate, cfg)
         if vocal:
             findings += _whistle_findings(path)
     except (ValueError, OSError, RuntimeError) as exc:
-        return {'findings': [], 'error': f'{type(exc).__name__}: {exc}'}
+        return {'findings': [], 'error': f'{type(exc).__name__}: {exc}', 'click_events': []}
     for f in findings:
-        fr, en = SUGGESTIONS.get(f['code'], DEFAULT_SUGGESTION)
-        f['suggestion'] = {'fr': fr, 'en': en}
-    return {'findings': findings, 'error': None}
+        _suggest(f)
+    return {'findings': findings, 'error': None, 'click_events': scan.get('click_events') or []}
+
+
+def _suggest(f: dict) -> dict:
+    fr, en = SUGGESTIONS.get(f['code'], DEFAULT_SUGGESTION)
+    f['suggestion'] = {'fr': fr, 'en': en}
+    return f
+
+
+def cap_findings(swept: dict, settings: dict) -> list[dict]:
+    """The findings a sweep with `settings`' caps shows, derived from an uncapped sweep_stem
+    result: the strongest res_max_findings rings, and the click finding for the strongest
+    click_max_findings clicks (when the sweep kept its click events)."""
+    cfg = _cfg((settings or {}).get('spectrum'))
+    events = swept.get('click_events')
+    out, rings = [], 0
+    for f in swept['findings']:
+        if f['code'] == 'resonance':
+            rings += 1
+            if rings > int(cfg['res_max_findings']):
+                continue
+        elif f['code'] == 'click' and events:
+            out += [_suggest(g) for g in click_finding(events, cfg['click_max_findings'])]
+            continue
+        out.append(copy.deepcopy(f))
+    return out
 
 
 # ---------------------------------------------------------------- labels

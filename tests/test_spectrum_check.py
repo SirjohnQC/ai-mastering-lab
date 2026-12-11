@@ -204,14 +204,14 @@ def test_settings_section_is_coerced():
     assert 'spectrum.res_prominence_db' in problems
 
 
-def _tone_noise(seed=3):
+def _tone_noise(seed=3, noise_dbfs=-40.0):
     rng = np.random.default_rng(seed)
-    mono = 10 ** (-18 / 20) * np.sin(2 * np.pi * 220 * T) + 10 ** (-40 / 20) * rng.standard_normal(N) * 0.3
+    mono = 10 ** (-18 / 20) * np.sin(2 * np.pi * 220 * T) + 10 ** (noise_dbfs / 20) * rng.standard_normal(N) * 0.3
     return np.stack([mono, mono * 0.98], axis=1)
 
 
 def test_scan_spectrum_reports_click(tmp_path):
-    x = _tone_noise()
+    x = _tone_noise(noise_dbfs=-60.0)   # a quiet bed: the click stands out past click_ratio_db (45 dB)
     n = int(0.002 * RATE)
     shape = 0.5 * np.exp(-np.arange(n) / (0.0005 * RATE))
     i = int(5.0 * RATE)

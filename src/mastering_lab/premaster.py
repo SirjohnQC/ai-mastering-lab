@@ -419,6 +419,15 @@ ALL_CLICKS = 1000
 UNCAPPED = {'res_max_findings': 1000, 'click_max_findings': ALL_CLICKS}
 
 
+def _digest(path) -> str:
+    """A file's content hash: a re-rendered print with the same bytes is not swept again."""
+    h = hashlib.blake2b(digest_size=16)
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 class _SweepError(Exception):
     pass
 
@@ -520,15 +529,22 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
     'reasons', 'source', 'notes'}."""
     spectrum = settings.get('spectrum') or {}
     uncapped = {**settings, 'spectrum': {**spectrum, **UNCAPPED}}
-    art, src_found, labels, ctx, extras, src_full = {}, {}, {}, {}, {}, {}
+    art, src_found, labels, ctx, extras = {}, {}, {}, {}, {}
     made, judged, reasons, notes, drops = set(), {}, {}, [], {}
+    swept, monos = {}, {}
 
-    def sweep(n, path, cfg=settings):
-        others, vocal = ctx[n]
-        r = artifact_sweep.sweep_stem(path, cfg, others=others, vocal=vocal)
-        if r['error']:
-            raise _SweepError(r['error'])
-        return r['findings']
+    def sweep(n, path, full=False):
+        """One uncapped sweep per file content (R22): the shown (capped) list is derived from
+        it, and a file swept before is not swept again until its bytes change."""
+        key = (n, str(path), _digest(path))
+        if key not in swept:
+            others, vocal = ctx[n]
+            r = artifact_sweep.sweep_stem(path, uncapped, others=others, vocal=vocal)
+            if r['error']:
+                raise _SweepError(r['error'])
+            swept[key] = r
+        r = swept[key]
+        return copy.deepcopy(r['findings']) if full else artifact_sweep.cap_findings(r, settings)
 
     def label(n):
         """label_findings on the shown (capped) findings, then checked against uncapped
@@ -539,20 +555,30 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
             return {'fixed': [], 'source': list(src_found[n]), 'added': []}
         lab = artifact_sweep.label_findings(src_found[n], sweep(n, res['out']))
         if lab['added']:
-            if n not in src_full:
-                src_full[n] = sweep(n, sources[n], uncapped)
-            lab['added'] = artifact_sweep.label_findings(lab['added'], src_full[n])['fixed']
+            lab['added'] = artifact_sweep.label_findings(lab['added'], sweep(n, sources[n], True))['fixed']
         if lab['fixed']:
-            check = artifact_sweep.label_findings(lab['fixed'], sweep(n, res['out'], uncapped))
+            check = artifact_sweep.label_findings(lab['fixed'], sweep(n, res['out'], True))
             lab['fixed'], lab['source'] = check['fixed'], lab['source'] + check['source']
+        # No filter fills a hole: a print's filters only soften its edges past the R23 edge
+        # check, so a source dropout is always left, never 'fixed'.
+        holes = [f for f in lab['fixed'] if f.get('code') == 'dropout']
+        if holes:
+            lab['fixed'] = [f for f in lab['fixed'] if f.get('code') != 'dropout']
+            lab['source'] = lab['source'] + holes
         return lab
 
     def full_clicks(n, f):
         if f.get('code') == 'click' and sweep_fix_action(f) == 'declick':
-            every = _all_clicks(sources[n], spectrum)
+            every = [g for g in sweep(n, sources[n], True) if g.get('code') == 'click']
             if every:
                 return {**f, 'times': every[0]['times']}
         return f
+
+    def others_of(n, info):
+        if not monos:               # every source read once per song, not once per stem (R22)
+            monos.update(artifact_sweep.load_monos([sources[m] for m in names]))
+        return artifact_sweep.mix_others([sources[m] for m in names if m != n],
+                                         info.samplerate, info.frames, monos)
 
     for n in names:
         _check_stop(stop)
@@ -565,9 +591,7 @@ def _sweep_stems(names, sources, roles, measures, results, plan, index, settings
             continue
         try:
             info = sf.info(str(sources[n]))
-            others = artifact_sweep.mix_others([sources[m] for m in names if m != n],
-                                               info.samplerate, info.frames)
-            ctx[n] = (others, roles[n] in VOCAL_ROLES)
+            ctx[n] = (others_of(n, info), roles[n] in VOCAL_ROLES)
             src_found[n] = sweep(n, sources[n])
             labels[n] = label(n)
             fx = fixes_for_findings(n, roles[n], [full_clicks(n, f) for f in labels[n]['source']],
