@@ -5,7 +5,7 @@ Status: prepared, not merged. Measured on 2026-12-10 on the owner's album *All W
 ## What the owner sees
 - **LEARNING, one "Hidden artifacts" row per song** (under Spectrum):
   - ✅ "No hidden artifacts: 7 stems and the master checked."
-  - ⚠ one line per finding still left, stems first, then the master. Example: "Lead vocal: a click at 1:42. Regenerate that bit in Suno. ▶ Listen". **▶ Listen** plays 4 s around the finding (1.5 s before to 2.5 s after): the stem print alone, then the master at the same moment, at the same loudness as Before/After. "Got it" clears a ⚠ like a spectrum warning.
+  - ⚠ one line per finding still left, stems first, then the master. Example: "Lead vocal: a click at 1:42. Regenerate that bit in Suno. ▶ Listen". **▶ Listen** plays 4 s around the finding (1.5 s before to 2.5 s after): the stem print alone, then the master at the same moment, at the same loudness as Before/After. The row is information only: it has no "Got it" button, and a ⚠ goes away only when the finding is gone (fixed, or that bit regenerated in Suno).
   - ⓘ what the AI fixed on its own, for example "ring at 1.1 kHz in the guitar, 2 clicks in the drums".
   - "Not checked: <reason>" if a stem could not be swept.
 - **Escape hatch.** When you pick **Before** on Before/After, the Next step offers **Produce this song without the pre-master**. The ALBUM card then says "Pre-master off for this song (you preferred Before)", with **Turn it back on**. Picking After or Same changes nothing.
@@ -17,7 +17,7 @@ Status: prepared, not merged. Measured on 2026-12-10 on the owner's album *All W
 2. After the pre-master prints, each print is swept again. Every finding is labelled:
    - fixed (gone in the print);
    - left (still there);
-   - added (new in the print). An added finding makes the stem play untouched.
+   - added (new in the print). An added finding makes the stem play untouched, except a whistle (R30). A stem you muted in the mixer is not swept and does not count as playing for the dropout check (R31).
 3. If a finding is left and the toolkit has a fix for it (notch, de-click, cut), the fix is rendered once, judged, and dropped if it did harm.
 4. Anything no tool can reach becomes "Regenerate that bit in Suno". It is written once to the song's repair markers (`regenerate`, `digital_artifact`). A dropout is always left: no filter fills a hole.
 5. Your stem files are only read, never written.
@@ -77,6 +77,15 @@ Clicks per song: plain false alarms (onset or file edge) / possibly real spikes,
   | Voicemail From 2004 | 0 | 0 | 0 |
 
   **The LEARNING row never shows all of these.** It shows at most **5 findings per stem and 8 per song**, strongest first (`ARTIFACTS_PER_STEM`, `ARTIFACTS_PER_SONG`). The rest are counted as "and N more". Only what is still left in the print counts; what the AI fixed goes in the ⓘ line.
+
+- **Whistle fixes, final review (R30).** Measured on the lead vocals of Kids In Love and Bloom with the stand-in EQ (`_whistle_findings` → `fixes_for_findings` → `eq_standin` → `_whistle_findings` → `label_findings`). Whistles and rings at one pitch (within 3 %) now share **one** notch band, whatever their times. Whistle bands use **-3 dB** (`SWEEP_WHISTLE_RANGE_DB`), at most 6 per stem (`SWEEP_MAX_WHISTLE_BANDS`), and a stem's EQ never passes Pro-Q 4's 24 bands; a whistle with no band is left. An added whistle never makes a stem play untouched, and a print whistle at a pitch the source never whistles at is not reported (the scanner keeps the strongest peak per frame; once one is notched, a weaker one wins). Band loss = whole-vocal energy lost in each band's ±1/3 octave, worst band.
+
+  | Lead vocal | Before: bands | fixed / left / added | worst band loss | After: bands | fixed / left / added | worst band loss |
+  |---|---|---|---|---|---|---|
+  | Kids In Love (12 whistles) | 12 | 10 / 2 / 3 (stem reverted) | 6.05 dB | 5 | 3 / 9 / 0 | 2.79 dB |
+  | Bloom (10 whistles) | 10 | 8 / 2 / 2 (stem reverted) | 5.54 dB | 4 | 3 / 7 / 1 (4570 Hz at 2:18.58, not reverted) | 2.85 dB |
+
+  Depth tried: -2, -3, -4, -6, -8, -12 dB. At -4 the worst band loss is 3.26 dB (Kids In Love) and 3.24 dB (Bloom), over the 3 dB limit; deeper fixes at most one more whistle. Most whistles are now **left** (⚠, "the fix was not enough: regenerate that bit in Suno") instead of quietly cut 10 dB out of the voice. Not checked by listening.
 
 ## Listen to these: possible real clicks below 45 dB (R29)
 The sweep found **117** single-sample spikes between 30 and 44 dB in the top-level stems. They are not shown in the app at 45 dB. These are the 10 strongest on the whole album. Listen to the stem at each time. If one is a real click, regenerate that bit in Suno or lower `click_ratio_db`.

@@ -206,3 +206,10 @@ def test_mix_others(tmp_path):
     m = aw.mix_others([a, b, c], SR, 200)
     assert m.shape == (200,)
     assert m[0] == pytest.approx(0.3) and m[150] == pytest.approx(0.2)
+
+
+def test_dc_offset_finding_gets_its_own_suggestion():
+    # R33: the finding code is 'dc_offset'; it must not fall back to the generic text.
+    f = aw._suggest({'code': 'dc_offset'})
+    assert f['suggestion'] == {'fr': 'L\'IA retire le décalage continu.', 'en': 'The AI removes the DC offset.'}
+    assert 'dc' not in aw.SUGGESTIONS

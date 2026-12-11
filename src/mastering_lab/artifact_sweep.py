@@ -31,7 +31,7 @@ SUGGESTIONS = {
     'whistle': ('L\'IA atténue ce sifflement de voix.', 'The AI softens that vocal whistle.'),
     'resonance': ('L\'IA creuse cette résonance.', 'The AI notches that resonance.'),
     'hum': ('L\'IA retire ce ronflement.', 'The AI removes that hum.'),
-    'dc': ('L\'IA retire le décalage continu.', 'The AI removes the DC offset.'),
+    'dc_offset': ('L\'IA retire le décalage continu.', 'The AI removes the DC offset.'),
     'rumble': ('L\'IA coupe ce grondement grave.', 'The AI cuts that low rumble.'),
     'ultrasonic': ('L\'IA filtre ce bruit inaudible.', 'The AI filters that inaudible noise.'),
 }
