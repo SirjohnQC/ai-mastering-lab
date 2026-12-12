@@ -157,8 +157,13 @@ def _qc_issues(measured_lufs, measured_tp, measured_peak, target_lufs, target_tp
 
 
 def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
-                stop=None, progress=None, ffmpeg_path=None) -> dict:
-    """Master one stereo WAV with verified output. Returns JSON-compatible report."""
+                stop=None, progress=None, ffmpeg_path=None,
+                enhance: float = 0.0, enhance_target: dict | None = None) -> dict:
+    """Master one stereo WAV with verified output. Returns JSON-compatible report.
+
+    enhance (0..1) > 0 first renders a temporary float WAV through the Enhance stage
+    (tone, width, gentle glue); the unchanged measure/render/QC path then reads it.
+    """
     source = Path(source).resolve()
     if not source.is_file():
         raise MasteringError(f'Fichier introuvable : {source}')
@@ -169,6 +174,12 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
         raise MasteringError('FFmpeg introuvable. Installe FFmpeg et redémarre AI Mastering Lab.')
     if not (-20 <= target_lufs <= -10 and -2.5 <= target_tp <= -0.5):
         raise MasteringError('Cibles LUFS/TP hors limites de sécurité.')
+    try:
+        enhance = float(enhance)
+    except (TypeError, ValueError) as exc:
+        raise MasteringError('Enhance : intensité invalide.') from exc
+    if not 0.0 <= enhance <= 1.0:
+        raise MasteringError('Enhance : intensité hors limites (0 à 1).')
     meta = _probe_wav(source)
     if meta['channels'] != 2 or meta['frames'] == 0:
         raise MasteringError('Auto Master nécessite un WAV stéréo non vide.')
@@ -177,6 +188,11 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
     out = dest / f'{source.stem}-master-{stamp}.wav'
     tmp = dest / f'.{source.stem}-master-{stamp}.partial.wav'
+    # Enhance renders into a temporary float WAV that every later measure/render reads.
+    enh = dest / f'.{source.stem}-enhance-{stamp}.wav' if enhance > 0 else None
+    render_src = enh if enh is not None else source
+    enhance_report = None
+    src_before = None
 
     def notify(stage, percent):
         if progress: progress(stage, percent)
@@ -187,7 +203,24 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
 
     try:
         notify('Mesure loudness du mix', 10)
-        before = _measure(ffmpeg, source, stop=stop)
+        if enh is None:
+            before = _measure(ffmpeg, source, stop=stop)
+        else:
+            src_before = _measure(ffmpeg, source, stop=stop)
+            try:
+                src_in = (float(src_before['input_i']), float(src_before['input_tp']))
+            except (KeyError, TypeError, ValueError) as exc:
+                raise MasteringError('Mesures FFmpeg incomplètes : '+str(exc)) from exc
+            notify('Enhance : ton, largeur et compression douce', 20)
+            from . import enhance as enhance_mod
+            try:
+                target = enhance_target if enhance_target is not None else enhance_mod.load_target(None)
+                enhance_report = enhance_mod.enhance_file(source, enh, enhance, target, stop=stop)
+            except ValueError as exc:
+                msg = str(exc)
+                raise MasteringError(msg if msg.startswith('Enhance') else f'Enhance : {msg}') from exc
+            enhance_sig = enhance_mod.signature(enhance, target)
+            before = _measure(ffmpeg, enh, stop=stop)
         needed = ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset')
         try:
             values = {k: float(before[k]) for k in needed}
@@ -200,13 +233,15 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
         limiter = None
         after = None
         rendered = {}
-        if values['input_tp'] + gain <= render_tp:
+        # An enhanced float temp can measure above 0 LUFS (hot song + EQ boosts), which
+        # loudnorm's measured_I option rejects; such a temp takes the static-gain limiter path.
+        if values['input_tp'] + gain <= render_tp and not (enh is not None and values['input_i'] > 0.0):
             # A pure gain change reaches the target: keep loudnorm's linear mode.
             af = (f'loudnorm=I={target_lufs}:TP={render_tp}:LRA=11:'
                   f'measured_I={values["input_i"]}:measured_TP={values["input_tp"]}:'
                   f'measured_LRA={values["input_lra"]}:measured_thresh={values["input_thresh"]}:'
                   f'offset={values["target_offset"]}:linear=true:print_format=json')
-            render_report = _ffmpeg([ffmpeg, '-hide_banner', '-nostats', '-y', '-i', str(source),
+            render_report = _ffmpeg([ffmpeg, '-hide_banner', '-nostats', '-y', '-i', str(render_src),
                 '-vn', '-af', af, '-ar', str(meta['sample_rate']), '-ac', '2',
                 '-c:a', 'pcm_s24le', str(tmp)], stop=stop)
             rendered = _json_report(render_report)
@@ -215,7 +250,7 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
             # the gain through the song. Use one static gain and an oversampled
             # lookahead limiter instead, then correct the gain from measurements.
             notify('Auto Master : gain fixe et limiteur true peak', 45)
-            limiter, after = _render_limited(ffmpeg, source, tmp, gain, render_tp,
+            limiter, after = _render_limited(ffmpeg, render_src, tmp, gain, render_tp,
                                              target_lufs, target_tp, meta['sample_rate'], stop=stop)
             rendered = {'normalization_type': 'limiter'}
         notify('Vérification indépendante du WAV final', 77)
@@ -242,7 +277,7 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
                 notify('Auto Master : nouvelle passe corrigée', 85)
                 before_qc = {'lufs': measured_lufs, 'true_peak_dbtp': measured_tp,
                              'sample_peak_dbfs': measured_peak}
-                limiter, after = _render_limited(ffmpeg, source, tmp, plan['gain_db'],
+                limiter, after = _render_limited(ffmpeg, render_src, tmp, plan['gain_db'],
                                                  plan['render_tp'], target_lufs, target_tp,
                                                  meta['sample_rate'], stop=stop)
                 rendered = {'normalization_type': 'limiter'}
@@ -280,6 +315,11 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
             'scope': ('Première passe technique : loudness / true peak / PCM24. '
                       'Écoute critique, traitement tonal artistique et cohérence album NON certifiés.'),
         }
+        if enh is not None:
+            # input_* describe the original song, not the enhanced temp.
+            result['input_lufs'], result['input_true_peak_dbtp'] = src_in
+            result['enhance'] = enhance_report
+            result['enhance_signature'] = enhance_sig
         (exported.with_suffix('.qc.json')).write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
         notify('Master terminé — rapport QC disponible', 100)
         return result
@@ -288,3 +328,7 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
             try: tmp.unlink()
             except OSError: pass
         raise
+    finally:
+        if enh is not None and enh.exists():
+            try: enh.unlink()
+            except OSError: pass

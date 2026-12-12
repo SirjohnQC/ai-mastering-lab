@@ -479,3 +479,96 @@ def glue(x: np.ndarray, sr: int, shrink_db: float, *, stop=None) -> tuple:
                'spread_after_db': short_term_spread_db(y, sr),
                'threshold_dbfs': float(best_thr),
                'spread_predicted_db': predicted}
+
+
+# ---- Whole-song Enhance: tone/width -> glue, report, signature, summary text ----
+
+def _r2(v) -> float:
+    return round(float(v), 2) + 0.0          # + 0.0 turns -0.0 into 0.0
+
+
+def _level(strength: float) -> str:
+    for name, value in STRENGTHS.items():
+        if value and abs(float(strength) - value) < 1e-9:
+            return name
+    return 'off' if not strength else 'custom'
+
+
+def _signed(v: float) -> str:
+    """Same format as release_report._signed: one decimal, typographic minus."""
+    return f'{v:+.1f}'.replace('-', '\u2212')
+
+
+def summary_text(report: dict) -> tuple:
+    """One line per song, (fr, en)."""
+    level = report.get('level', 'custom')
+    if level in LEVEL_NAMES:
+        name_fr, name_en = LEVEL_NAMES[level]
+    else:
+        name_fr = name_en = f'{float(report.get("strength", 0.0)):.2f}'
+    tone = [float(v) for v in report['tone_db']]
+    width = [float(v) for v in report['width_db']]
+    bass = float(np.mean(tone[0:2]))
+    low_mids = float(np.mean(tone[3:6]))
+    presence = float(np.mean(tone[7:9]))
+    wide = float(np.mean(width[2:]))
+    glue_db = float(report.get('glue_gr_avg_db', 0.0))
+    en = (f'Enhance ({name_en}): bass {_signed(bass)} dB, low-mids {_signed(low_mids)} dB, '
+          f'presence {_signed(presence)} dB, width {_signed(wide)} dB, glue {glue_db:.1f} dB')
+    fr = (f'Enhance ({name_fr}) : basses {_signed(bass)} dB, bas-m\u00e9diums {_signed(low_mids)} dB, '
+          f'pr\u00e9sence {_signed(presence)} dB, largeur {_signed(wide)} dB, '
+          f'compression douce {glue_db:.1f} dB')
+    if report.get('mono_fallback'):
+        en += ' \u00b7 width halved (mono safety)'
+        fr += ' \u00b7 largeur r\u00e9duite de moiti\u00e9 (mono)'
+    return fr, en
+
+
+def signature(strength: float, target: dict | None) -> str:
+    """Reuse signature: 'off', or '<strength>:<target sha256>'."""
+    if not strength:
+        return 'off'
+    return f'{float(strength):.2f}:{(target or {}).get("sha256")}'
+
+
+def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop=None) -> tuple:
+    """measure -> tone/width (linear-phase FIR, mono check) -> glue. Returns (y, report)."""
+    x = _as_2d(x)
+    if not np.isfinite(x).all():
+        raise ValueError('Enhance : audio non fini (NaN/inf)')
+    strength = float(strength)
+    shape = measure_shape(x, sr)
+    tone = tone_moves(shape['mid_db'], target['mid_db'], strength)
+    side = width_moves(shape['side_vs_mid_db'], target['side_vs_mid_db'], strength)
+    y, tw = apply_tone_width(x, sr, tone, side, stop=stop)
+    shrink = strength * float(target.get('glue_spread_db', 0.0))
+    if math.isfinite(shrink):
+        y, gl = glue(y, sr, shrink, stop=stop)
+    else:
+        gl = {'gr_avg_db': 0.0, 'gr_max_db': 0.0}
+    report = {
+        'strength': _r2(strength),
+        'level': _level(strength),
+        'tone_db': [_r2(v) for v in tone],
+        'width_db': [_r2(v) for v in tw['side_db']],
+        'glue_gr_avg_db': _r2(gl['gr_avg_db']),
+        'glue_gr_max_db': _r2(gl['gr_max_db']),
+        'mono_fallback': bool(tw['mono_fallback']),
+        'target_sha256': target.get('sha256'),
+    }
+    fr, en = summary_text(report)
+    report['summary'] = {'fr': fr, 'en': en}
+    return y, report
+
+
+def enhance_file(source: Path, dest: Path, strength: float, target: dict, *, stop=None) -> dict:
+    """Read source, enhance, write dest as 32-bit float WAV at the source rate (overs kept)."""
+    import soundfile as sf
+    x, sr = sf.read(str(source), dtype='float64', always_2d=True)
+    y, report = enhance_audio(x, sr, strength, target, stop=stop)
+    del x
+    if stop is not None and stop.is_set():
+        from .auto_master import MasteringCancelled
+        raise MasteringCancelled('cancelled')
+    sf.write(str(dest), y, sr, subtype='FLOAT', format='WAV')
+    return report

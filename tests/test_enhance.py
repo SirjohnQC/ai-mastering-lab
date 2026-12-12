@@ -340,3 +340,76 @@ def test_glue_cancel():
     x, sr = _loud_quiet()
     with pytest.raises(MasteringCancelled):
         enhance.glue(x, sr, 0.65, stop=ev)
+
+
+# ---- Task 4: enhance_audio / enhance_file / signature / summary_text ----
+
+def test_signature_changes_with_strength_and_target():
+    t = enhance.load_target(None)
+    assert enhance.signature(0.0, t) == 'off'
+    assert enhance.signature(0.3, t) != enhance.signature(0.5, t)
+    assert enhance.signature(0.5, {**t, 'sha256': '0' * 64}) != enhance.signature(0.5, t)
+    assert enhance.signature(0.5, t) == f'0.50:{t["sha256"]}'
+
+
+def test_summary_text_wording():
+    rep = {'level': 'medium', 'tone_db': [1, .8, 0, -1.5, -2, -1.9, 0, 1, 1.2, 0, 0, 0],
+           'width_db': [0, 0] + [1.0] * 10, 'glue_gr_avg_db': .6, 'mono_fallback': False}
+    fr, en = enhance.summary_text(rep)
+    assert en == 'Enhance (Medium): bass +0.9 dB, low-mids \u22121.8 dB, presence +1.1 dB, width +1.0 dB, glue 0.6 dB'
+    assert fr == ('Enhance (Moyen) : basses +0.9 dB, bas-m\u00e9diums \u22121.8 dB, pr\u00e9sence +1.1 dB, '
+                  'largeur +1.0 dB, compression douce 0.6 dB')
+
+
+def test_summary_text_mono_fallback_and_custom_level():
+    rep = {'level': 'custom', 'strength': 0.4, 'tone_db': [0] * 12, 'width_db': [0] * 12,
+           'glue_gr_avg_db': 0, 'mono_fallback': True}
+    fr, en = enhance.summary_text(rep)
+    assert en.startswith('Enhance (0.40): bass +0.0 dB')
+    assert en.endswith(' \u00b7 width halved (mono safety)')
+    assert fr.endswith(' \u00b7 largeur r\u00e9duite de moiti\u00e9 (mono)')
+
+
+def _song(sr=48000, seconds=12):
+    rng = np.random.default_rng(7)
+    n = sr * seconds
+    t = np.arange(n) / sr
+    mono = .2 * np.sin(2 * np.pi * 80 * t) + .05 * rng.normal(0, 1, n)
+    mono[n // 2:] *= 1.8
+    return np.column_stack([mono + .02 * rng.normal(0, 1, n), mono - .02 * rng.normal(0, 1, n)]), sr
+
+
+def test_enhance_audio_report_shape_and_levels():
+    x, sr = _song()
+    t = enhance.load_target(None)
+    y, rep = enhance.enhance_audio(x, sr, 0.5, t)
+    assert y.shape == x.shape and np.isfinite(y).all()
+    assert rep['level'] == 'medium' and rep['strength'] == 0.5
+    assert len(rep['tone_db']) == 12 and len(rep['width_db']) == 12
+    assert rep['target_sha256'] == t['sha256']
+    for k in ('glue_gr_avg_db', 'glue_gr_max_db'):
+        assert rep[k] == round(rep[k], 2)
+    assert all(v == round(v, 2) for v in rep['tone_db'] + rep['width_db'])
+    assert set(rep['summary']) == {'fr', 'en'} and rep['summary']['en'].startswith('Enhance (Medium)')
+    assert enhance.enhance_audio(x, sr, 0.3, t)[1]['level'] == 'light'
+    assert enhance.enhance_audio(x, sr, 0.4, t)[1]['level'] == 'custom'
+
+
+def test_enhance_audio_rejects_non_finite_and_skips_nan_shrink():
+    x, sr = _song(seconds=6)
+    t = enhance.load_target(None)
+    bad = x.copy(); bad[100, 0] = np.nan
+    with pytest.raises(ValueError, match='non fini'):
+        enhance.enhance_audio(bad, sr, 0.5, t)
+    y, rep = enhance.enhance_audio(x, sr, 0.5, {**t, 'glue_spread_db': float('nan')})
+    assert rep['glue_gr_avg_db'] == 0.0 and rep['glue_gr_max_db'] == 0.0 and np.isfinite(y).all()
+
+
+def test_enhance_file_writes_float_at_source_rate(tmp_path):
+    x, sr = _song(sr=44100, seconds=6)
+    src = tmp_path / 'in.wav'; dst = tmp_path / 'out.wav'
+    sf.write(src, x, sr, subtype='PCM_24')
+    rep = enhance.enhance_file(src, dst, 0.5, enhance.load_target(None))
+    info = sf.info(str(dst))
+    assert info.subtype == 'FLOAT' and info.samplerate == 44100 and info.channels == 2
+    assert rep['level'] == 'medium'
