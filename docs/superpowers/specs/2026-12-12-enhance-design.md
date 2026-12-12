@@ -1,6 +1,6 @@
 # Enhance: a free, gentler "Mixea" inside Auto Master (v0.34.0)
 
-Status: draft, waiting for the owner's approval.
+Status: APPROVED by the owner on 2026-12-12.
 Date: 2026-12-12
 Branch: `feature/v0.34.0-enhance`. It starts from `feat/album-fade-out` (0c548f1), which is still waiting for the owner's merge OK.
 
