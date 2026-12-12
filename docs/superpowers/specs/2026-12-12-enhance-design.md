@@ -80,6 +80,7 @@ Enhance is a stage inside `auto_master.master_song`, before the existing gain an
 - When `enhance > 0`, the source is processed into a temporary 32-bit float WAV next to the output. That WAV then goes through the unchanged measure → loudnorm-linear-or-limiter → QC → retry path. The temporary file is always deleted, cancelled runs included.
 - Cancellation is checked between Enhance's blocks.
 - The album pipeline (`master_stem_folder`, `master_album_stereo`) passes the album's Enhance strength through.
+- Single-song Auto Master passes its own Enhance choice (Off / Light / Medium, default Medium).
 - The Enhance strength becomes part of the master's reuse signature, so changing it re-masters the song.
 
 ### 6.2 Target
@@ -168,7 +169,7 @@ Owner listening check: Enhanced "Everyday" against today's Auto Master and again
 - **Existing albums.** An album without `album_enhance` loads as Off, so nothing goes out of date on its own. The album screen then shows a next step: "New: Enhance. Pick Medium and click Auto Produce Album." New albums default to Medium.
 - **Mono check (§6.4).** It compares the stereo-minus-mono loudness gap just before and just after the width stage. The fallback fires if that gap grows by more than 0.5 dB.
 - **Target changes.** The SHA-256 of `enhance_target.json` goes into the reuse signature along with the strength. Re-learning the target therefore re-masters the songs.
-- **Scope.** Album only. Single-song Auto Master keeps `enhance=0`.
+- **Scope.** Album songs (stems and stereo WAV) and the single-song Auto Master screen. The owner changed this on 2026-12-12: a single WAV can be enhanced too. The single-song selector defaults to Medium and is saved in `settings/auto_master_settings.json`.
 
 ## 10. Left to the builder
 
