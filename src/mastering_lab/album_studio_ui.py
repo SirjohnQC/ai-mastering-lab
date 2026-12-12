@@ -1373,7 +1373,33 @@ class AlbumStudioPage(QWidget):
         self.premaster_next.setStyleSheet('color:#aaa3ff;background:transparent')
         self.premaster_next.setVisible(False)
         layout.addWidget(self.premaster_next)
-        advanced_toggle = QPushButton(self._album_text('Réglages de production', 'Production settings'))
+        from .enhance import LEVEL_NAMES
+        enhance_row = QHBoxLayout()
+        enhance_label = QLabel('Enhance')
+        self.enhance = QComboBox()
+        for level, (fr_name, en_name) in LEVEL_NAMES.items():
+            self.enhance.addItem(self._album_text(fr_name, en_name), level)
+        self.enhance.setToolTip(self._album_text(
+            'Finition douce à la Mixea : médiums plus clairs, un peu plus de basses et de présence, '
+            'un peu plus large. Moyen = la moitié de Mixea.',
+            'Gentle Mixea-style polish: clearer middle, a bit more bass and presence, a bit wider. '
+            'Medium is half of Mixea.'))
+        loaded = self.project.get('album_enhance', 'off')
+        self._enhance_has_key = 'album_enhance' in self.project
+        self._enhance_loaded = loaded if loaded in LEVEL_NAMES else 'off'
+        self.enhance.setCurrentIndex(self.enhance.findData(self._enhance_loaded))
+        self._enhance_target_cache = None
+        self.enhance.currentIndexChanged.connect(self._set_enhance)
+        enhance_row.addWidget(enhance_label)
+        enhance_row.addWidget(self.enhance)
+        enhance_row.addStretch(1)
+        layout.addLayout(enhance_row)
+        self.enhance_next = QLabel('')
+        self.enhance_next.setWordWrap(True)
+        self.enhance_next.setStyleSheet('color:#aaa3ff;background:transparent')
+        layout.addWidget(self.enhance_next)
+        self._update_enhance_hint()
+        advanced_toggle =QPushButton(self._album_text('Réglages de production', 'Production settings'))
         advanced_toggle.setCheckable(True)
         layout.addWidget(advanced_toggle)
         advanced = QWidget(self)
@@ -1665,6 +1691,59 @@ class AlbumStudioPage(QWidget):
         # The masters need a new render only while the switch differs from what they were made with.
         self.premaster_next.setVisible(bool(enabled) != self._premaster_loaded)
         self._save()
+
+    def _has_produced_song(self):
+        return any((t.get('result') or {}).get('file') for t in self.project.get('tracks', []))
+
+    def _update_enhance_hint(self):
+        level = self.enhance.currentData()
+        if level != self._enhance_loaded:
+            self.enhance_next.setText(self._album_text(
+                'Prochaine étape : cliquez ✦ Auto Produce Album pour appliquer Enhance.',
+                'Next: click ✦ Auto Produce Album to apply Enhance.'))
+            self.enhance_next.setVisible(True)
+        elif not self._enhance_has_key and self._has_produced_song():
+            self.enhance_next.setText(self._album_text(
+                'Nouveau : Enhance. Choisissez Moyen et cliquez ✦ Auto Produce Album.',
+                'New: Enhance. Pick Medium and click ✦ Auto Produce Album.'))
+            self.enhance_next.setVisible(True)
+        else:
+            self.enhance_next.setVisible(False)
+
+    def _set_enhance(self, _index=None):
+        self.project['album_enhance'] = self.enhance.currentData()
+        self._enhance_has_key = True
+        self._update_enhance_hint()
+        self._save()
+        self._refresh()  # the cards show or clear the out-of-date line at once
+
+    def _enhance_target(self):
+        """The Enhance target, loaded once per refresh; None when the file is unreadable."""
+        if self._enhance_target_cache is None:
+            from .enhance import load_target
+            try:
+                self._enhance_target_cache = load_target(self.root)
+            except (ValueError, OSError):
+                self._enhance_target_cache = False
+        return self._enhance_target_cache or None
+
+    def _enhance_card_text(self, track):
+        result = track.get('result') or {}
+        if not result.get('file'):
+            return '', ''
+        from .enhance import STRENGTHS, signature
+        target = self._enhance_target()
+        if target is not None:
+            current = signature(STRENGTHS.get(self.enhance.currentData(), 0.0), target)
+            if result.get('enhance_signature', 'off') != current:
+                return (self._album_text('Enhance périmé (réglage changé)',
+                                         'Enhance out of date (setting changed)'),
+                        self._album_text('Prochaine étape : cliquez ✦ Auto Produce Album.',
+                                         'Next: click ✦ Auto Produce Album.'))
+        summary = (result.get('enhance') or {}).get('summary')
+        if summary:
+            return self._album_text(summary.get('fr', ''), summary.get('en', '')), ''
+        return '', ''
 
     def _update_production_flow(self):
         if self.premaster.isChecked():
@@ -2207,6 +2286,7 @@ class AlbumStudioPage(QWidget):
         self.track_list.clear()
         tracks = self.project['tracks']
         release = self._release_settings()  # read once: a broken settings file must not kill the refresh
+        self._enhance_target_cache = None   # reload the Enhance target once per refresh
         for i, track in enumerate(tracks):
             path=track['path']
             card = AlbumSelectableCard(lambda source=path: self._select_song(source))
@@ -2272,6 +2352,15 @@ class AlbumStudioPage(QWidget):
                 premaster_line.setWordWrap(True)
                 premaster_line.setAttribute(Qt.WA_TransparentForMouseEvents, True)
                 info.addWidget(premaster_line)
+            enhance_text = '\n'.join(t for t in self._enhance_card_text(track) if t)
+            if enhance_text:
+                enhance_line = QLabel(enhance_text)
+                enhance_line.setObjectName('enhanceSummary')
+                enhance_line.setTextFormat(Qt.PlainText)
+                enhance_line.setStyleSheet('color:#c9c4ff;font-size:11px;background:transparent')
+                enhance_line.setWordWrap(True)
+                enhance_line.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+                info.addWidget(enhance_line)
             if track['kind'] == 'stems' and track.get('premaster_off') and self.premaster.isChecked():
                 back_on = QPushButton(self._album_text('Le réactiver', 'Turn it back on'))
                 back_on.setObjectName('premasterBackOn')
@@ -2349,6 +2438,7 @@ class AlbumStudioPage(QWidget):
         self.auto_cleanup.setEnabled(not self._busy())
         self.album_eq.setEnabled(not self._busy())
         self.premaster.setEnabled(not self._busy())
+        self.enhance.setEnabled(not self._busy())
         self.run_btn.setEnabled(bool(tracks) and not self._busy())
         self.back_btn.setEnabled(not self._busy())
         self.import_master_btn.setEnabled(not self._busy() and any(
@@ -2420,9 +2510,13 @@ class AlbumStudioPage(QWidget):
             reference_path=library_path(self.root),
             external_reference_wav=None,
             eq_root=self.root, eq_plugin=eq_plugin, auto_cleanup=self.auto_cleanup.isChecked(),
-            premaster=self.premaster.isChecked(), root=self.root)
+            premaster=self.premaster.isChecked(), root=self.root,
+            enhance=self.enhance.currentData())
         self._premaster_loaded = self.premaster.isChecked()  # this run applies the switch
         self.premaster_next.setVisible(False)  # its step (produce again) is under way
+        self._enhance_loaded = self.enhance.currentData()  # this run applies the choice
+        self._enhance_has_key = True
+        self.enhance_next.setVisible(False)
         self._worker.item.connect(self._item_result)
         self._worker.stage.connect(self._progress)
         self._worker.done.connect(self._done)

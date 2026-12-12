@@ -32,7 +32,8 @@ def _track(path, kind):
 
 
 def empty_project():
-    return {'schema': SCHEMA, 'album': 'Mon album', 'created': _now(), 'tracks': []}
+    return {'schema': SCHEMA, 'album': 'Mon album', 'created': _now(), 'tracks': [],
+            'album_enhance': 'medium'}
 
 
 def load_project(path):
