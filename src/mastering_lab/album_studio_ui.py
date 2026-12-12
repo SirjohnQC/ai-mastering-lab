@@ -2315,6 +2315,28 @@ class AlbumStudioPage(QWidget):
             for t in self.project['tracks']))
         self._refresh_reference_picker()
         self._update_ab_button()
+        self._update_waiting_hint()
+
+    def _update_waiting_hint(self):
+        """Imported songs wait until Auto Produce Album runs: say so, as the next step.
+
+        Only replaces the idle line (or its own previous hint), never a run or cancel message.
+        """
+        current = self.progress_text.text()
+        previous = getattr(self, '_waiting_hint', None)
+        idle = {'Prêt à organiser ton album.', 'Album ready to edit.', ''}
+        if self._busy() or (current not in idle and current != previous):
+            return
+        n = sum(1 for t in self.project['tracks']
+                if t.get('status', 'waiting') == 'waiting' and not t.get('result'))
+        if n:
+            text = self._album_text(
+                f'{n} chanson(s) importée(s), en attente. Prochaine étape : clique ✦ Auto Produce Album pour les produire.',
+                f'{n} songs imported and waiting. Next step: click ✦ Auto Produce Album to produce them.')
+        else:
+            text = self._album_text('Prêt à organiser ton album.', 'Album ready to edit.')
+        self._waiting_hint = text if n else None
+        self.progress_text.setText(text)
 
     def _run(self):
         if self._busy(): return
