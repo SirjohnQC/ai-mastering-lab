@@ -33,7 +33,7 @@ class AlbumTests(unittest.TestCase):
         p['tracks'].reverse()
         dest=self.root/'settings'/'album_project.json'
         save_project(dest,p)
-        self.assertEqual(load_project(dest)['tracks'][0]['title'],'02-Two')
+        self.assertEqual(load_project(dest)['tracks'][0]['title'],'Two')
     def test_summary_no_fake_qc(self):
         p=empty_project();add_entries(p,[self.wav1,self.stems], 'stereo') if False else None
         add_entries(p,[self.wav1],'stereo');add_entries(p,[self.stems],'stems')

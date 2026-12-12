@@ -26,7 +26,8 @@ def _track(path, kind):
         raise ValueError('Auto Master album exige un WAV stéréo existant')
     if kind == 'stems' and not (path.is_dir() and len(list(path.glob('*.wav'))) >= 2):
         raise ValueError('Un dossier stems doit contenir au moins deux WAV')
-    return {'path': str(path), 'kind': kind, 'title': path.stem if kind == 'stereo' else path.name,
+    return {'path': str(path), 'kind': kind,
+            'title': clean_title(path.stem if kind == 'stereo' else path.name),
             'status': 'waiting', 'result': None, 'error': ''}
 
 
@@ -49,6 +50,8 @@ def load_project(path):
         if identifier in seen:
             raise ValueError('Piste album en double')
         seen.add(identifier)
+        if isinstance(row.get('title'), str):
+            row['title'] = clean_title(row['title'])  # titles saved with their folder number
     return data
 
 
@@ -99,6 +102,19 @@ def track_number(name):
     """The album position a name starts with ("01- Kids In Love" -> 1), or None."""
     match = _NUMBER.match(name)
     return int(match.group(1)) if match else None
+
+
+_NUMBER_PREFIX = re.compile(r'^\s*\d{1,3}\s*[-_.)]?\s*')
+
+
+def clean_title(name):
+    """The song title without its album position ("01- Kids In Love" -> "Kids In Love").
+
+    The position is added back once, by the album order, on export.
+    """
+    if track_number(name) is None:
+        return name
+    return _NUMBER_PREFIX.sub('', name, count=1).strip() or name
 
 
 def _song_order(item):

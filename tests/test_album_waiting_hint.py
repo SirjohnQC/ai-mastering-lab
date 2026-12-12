@@ -57,7 +57,7 @@ def test_import_folder_orders_by_number_and_resorts_on_reimport(page, tmp_path):
         for stem in ('Bass', 'Drums'):
             sf.write(album / name / f'{stem}.wav', np.zeros((100, 2)), 44100)
     page._import_album_folder(str(album))
-    assert [t['title'] for t in page.project['tracks']] == ['01- One', '02- Two', '10- Ten']
+    assert [t['title'] for t in page.project['tracks']] == ['One', 'Two', 'Ten']
     page.project['tracks'].reverse()
     page._import_album_folder(str(album))
-    assert [t['title'] for t in page.project['tracks']] == ['01- One', '02- Two', '10- Ten']
+    assert [t['title'] for t in page.project['tracks']] == ['One', 'Two', 'Ten']

@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from .album_export_naming import safe_slug
+from .album_project import clean_title
 from .auto_master import MasteringCancelled
 from .release_rules import qc_sort
 
@@ -19,7 +20,7 @@ def export_album_masters(project, destination, *, stop=None, progress=None, rele
     unavailable = []
     for number, track in enumerate(tracks, 1):
         result = track.get('result') or {}
-        title = track.get('title') or f'Piste {number}'
+        title = clean_title(track.get('title') or '') or f'Piste {number}'
         source = Path(result.get('file') or '.')
         if (track.get('status') not in ('qc_pass', 'needs_review')
                 or qc_sort(result, release)[0] not in ('pass', 'accepted')

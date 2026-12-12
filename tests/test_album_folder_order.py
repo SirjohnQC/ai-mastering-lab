@@ -45,3 +45,41 @@ def test_reimport_reorders_existing_songs_and_drops_missing_waiting(tmp_path):
     assert drop_missing_waiting(project) == 1          # a produced song is never dropped
     order_like(project, [p for p, _ in discover_album(tmp_path)])
     assert [Path(t['path']).name for t in project['tracks']] == ['01- One', '02- Two', 'Gone master.wav']
+
+
+def test_song_title_drops_the_folder_number(tmp_path):
+    from mastering_lab.album_project import clean_title
+    assert clean_title('01- Kids In Love') == 'Kids In Love'
+    assert clean_title('10 - This is something') == 'This is something'
+    assert clean_title('7_Sunrise') == 'Sunrise'
+    assert clean_title('2004 Voicemail') == '2004 Voicemail'
+    assert clean_title('Bloom') == 'Bloom'
+    project = empty_project()
+    add_entries(project, [str(_song(tmp_path, '01- Kids In Love'))], 'stems')
+    assert project['tracks'][0]['title'] == 'Kids In Love'
+
+
+def test_load_project_cleans_titles_saved_with_a_number(tmp_path):
+    import json
+    from mastering_lab.album_project import load_project
+    d = _song(tmp_path, '01- Kids In Love')
+    p = tmp_path / 'album_project.json'
+    p.write_text(json.dumps({'schema': 1, 'album': 'A', 'tracks': [
+        {'path': str(d), 'kind': 'stems', 'title': '01- Kids In Love', 'status': 'waiting',
+         'result': None, 'error': ''}]}), encoding='utf-8')
+    assert load_project(p)['tracks'][0]['title'] == 'Kids In Love'
+
+
+def test_delivery_names_have_one_number(tmp_path):
+    from mastering_lab.album_delivery import export_album_masters
+    t = np.arange(48000) / 48000
+    wav = tmp_path / 'm.wav'
+    sf.write(wav, 0.3 * np.sin(2 * np.pi * 440 * t), 48000, subtype='PCM_24')
+    result = {'status': 'needs_review', 'file': str(wav), 'output_lufs': -15.2,
+              'output_true_peak_dbtp': -1.0, 'output_sample_peak_dbfs': -1.3}
+    project = {'album': 'Album', 'tracks': [{'title': '01- Kids In Love', 'status': 'needs_review',
+                                             'result': result}]}
+    dest = tmp_path / 'dest'
+    dest.mkdir()
+    target = export_album_masters(project, dest)
+    assert [p.name for p in Path(target).glob('*.wav')] == ['01-kids-in-love.wav']
