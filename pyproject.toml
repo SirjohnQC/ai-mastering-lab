@@ -16,4 +16,4 @@ analysis = ["numpy>=1.24", "scipy>=1.10", "soundfile>=0.12"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-mastering_lab = ["assets/*.svg"]
+mastering_lab = ["assets/*.svg", "assets/*.json"]
