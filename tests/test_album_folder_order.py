@@ -83,3 +83,21 @@ def test_delivery_names_have_one_number(tmp_path):
     dest.mkdir()
     target = export_album_masters(project, dest)
     assert [p.name for p in Path(target).glob('*.wav')] == ['01-kids-in-love.wav']
+
+
+def test_delivered_song_ends_with_fade_and_silence(tmp_path):
+    from mastering_lab.album_delivery import export_album_masters
+    t = np.arange(5 * 48000) / 48000
+    wav = tmp_path / 'm.wav'
+    sf.write(wav, 0.3 * np.sin(2 * np.pi * 440 * t), 48000, subtype='PCM_24')
+    result = {'status': 'needs_review', 'file': str(wav), 'output_lufs': -15.2,
+              'output_true_peak_dbtp': -1.0, 'output_sample_peak_dbfs': -1.3}
+    project = {'album': 'Album', 'tracks': [{'title': 'Song', 'status': 'needs_review',
+                                             'result': result}]}
+    dest = tmp_path / 'dest'
+    dest.mkdir()
+    target = Path(export_album_masters(project, dest))
+    data, sr = sf.read(target / '01-song.wav')
+    assert len(data) == 7 * sr and np.max(np.abs(data[-2 * sr:])) == 0.0
+    assert sf.info(target / '01-song.wav').subtype == 'PCM_24'
+    assert sf.read(wav)[0].shape[0] == 5 * 48000   # the master itself is not changed

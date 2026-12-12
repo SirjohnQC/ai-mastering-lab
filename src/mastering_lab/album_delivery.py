@@ -1,10 +1,12 @@
-"""Package already-mastered album WAVs in their current track order."""
+"""Package already-mastered album WAVs in their current track order,
+each with a fade-out and digital silence at the end (album_ending)."""
 import json
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from .album_ending import FADE_S, SILENCE_S, finish_ending
 from .album_export_naming import safe_slug
 from .album_project import clean_title
 from .auto_master import MasteringCancelled
@@ -38,7 +40,8 @@ def export_album_masters(project, destination, *, stop=None, progress=None, rele
     stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     target = destination / f'{safe_slug(title)}-{stamp}-{uuid4().hex[:8]}'
     digits = max(2, len(str(len(sources))))
-    manifest = {'schema_version': 1, 'album': title, 'tracks': []}
+    manifest = {'schema_version': 1, 'album': title, 'tracks': [],
+                'ending': {'fade_out_s': FADE_S, 'silence_s': SILENCE_S}}
     with TemporaryDirectory(prefix='.frankenstem-export-', dir=destination) as staging:
         package = Path(staging) / 'masters'
         package.mkdir()
@@ -48,13 +51,10 @@ def export_album_masters(project, destination, *, stop=None, progress=None, rele
                 progress(number - 1, len(sources), song)
             name = f'{number:0{digits}d}-{safe_slug(song)}.wav'
             before = source.stat()
-            with source.open('rb') as reader, (package / name).open('xb') as writer:
-                while block := reader.read(4 * 1024 * 1024):
-                    _check_cancelled(stop)
-                    writer.write(block)
+            finish_ending(source, package / name)
             after = source.stat()
             if ((before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
-                    or (package / name).stat().st_size != before.st_size):
+                    or (package / name).stat().st_size == 0):
                 raise OSError(f'Master modifié pendant l’export : {song}')
             manifest['tracks'].append({'number': number, 'title': song, 'file': name})
         (package / 'tracklist.json').write_text(
