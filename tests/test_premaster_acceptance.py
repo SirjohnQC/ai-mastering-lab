@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-SONG = Path(r'E:/Losing Motivation EP/All We Know Is Falling/stem/Sunrise Always Meant Goodbye')
+SONG = Path(r'E:/Losing Motivation EP/All We Know Is Falling/stem/08- Sunrise Always Meant Goodbye')
 ROOT = Path(__file__).resolve().parents[1]
 
 pytestmark = pytest.mark.skipif(os.environ.get('FRANKENSTEM_ACCEPTANCE') != '1',

@@ -45,3 +45,19 @@ def test_hint_does_not_overwrite_a_run_message(page, tmp_path):
     page.project['tracks'] = [_waiting(tmp_path / 'A')]
     page._refresh()
     assert page.progress_text.text() == 'Processing cancelled — progress saved.'
+
+
+def test_import_folder_orders_by_number_and_resorts_on_reimport(page, tmp_path):
+    import numpy as np
+    import soundfile as sf
+    album = tmp_path / 'stem'
+    album.mkdir()
+    for name in ('10- Ten', '02- Two', '01- One'):
+        (album / name).mkdir()
+        for stem in ('Bass', 'Drums'):
+            sf.write(album / name / f'{stem}.wav', np.zeros((100, 2)), 44100)
+    page._import_album_folder(str(album))
+    assert [t['title'] for t in page.project['tracks']] == ['01- One', '02- Two', '10- Ten']
+    page.project['tracks'].reverse()
+    page._import_album_folder(str(album))
+    assert [t['title'] for t in page.project['tracks']] == ['01- One', '02- Two', '10- Ten']

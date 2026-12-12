@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -88,7 +89,44 @@ def discover_album(folder):
             songs.append((str(wavs[0]), 'stereo'))
         elif len(wavs) > 1:
             songs.append((str(sub), 'stems'))
-    return songs
+    return sorted(songs, key=_song_order)
+
+
+_NUMBER = re.compile(r'^\s*(\d{1,3})(?=\s*[-_.)]|\s+\D)')
+
+
+def track_number(name):
+    """The album position a name starts with ("01- Kids In Love" -> 1), or None."""
+    match = _NUMBER.match(name)
+    return int(match.group(1)) if match else None
+
+
+def _song_order(item):
+    path = Path(item[0])
+    name = path.parent.name if path.name.lower() in ('stems', 'stem') else (
+        path.stem if path.is_file() else path.name)
+    number = track_number(name)
+    return (number is None, number or 0, name.casefold())
+
+
+def drop_missing_waiting(project):
+    """Remove songs never produced whose file or folder is gone (renamed or moved). Returns the count."""
+    keep = [t for t in project['tracks']
+            if t.get('result') or t.get('status', 'waiting') != 'waiting' or Path(t['path']).exists()]
+    removed = len(project['tracks']) - len(keep)
+    project['tracks'][:] = keep
+    return removed
+
+
+def order_like(project, paths):
+    """Put the songs listed in paths in that order, in the slots they already hold; others stay put."""
+    rank = {str(Path(p).resolve()).casefold(): i for i, p in enumerate(paths)}
+    tracks = project['tracks']
+    slots = [i for i, t in enumerate(tracks) if str(Path(t['path']).resolve()).casefold() in rank]
+    ordered = sorted((tracks[i] for i in slots),
+                     key=lambda t: rank[str(Path(t['path']).resolve()).casefold()])
+    for slot, row in zip(slots, ordered):
+        tracks[slot] = row
 
 
 

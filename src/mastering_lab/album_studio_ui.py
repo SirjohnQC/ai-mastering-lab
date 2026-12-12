@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QFrame, QLabel
     QCheckBox, QDoubleSpinBox, QDialogButtonBox, QPlainTextEdit, QMenu)
 
 from .album_project import (empty_project, load_project, save_project,
-                            add_entries, discover_album, album_summary, reorder_tracks, move_track_onto)
+                            add_entries, discover_album, album_summary, reorder_tracks, move_track_onto,
+                            drop_missing_waiting, order_like)
 from .album_match_advisor import advise_album, localized_card
 from .ui_language import get_language
 from .version import APP_VERSION
@@ -2098,8 +2099,30 @@ class AlbumStudioPage(QWidget):
     def _add_folder(self):
         folder = QFileDialog.getExistingDirectory(self, 'Sélectionner le dossier album')
         if folder:
-            try: self._add(discover_album(folder))
-            except (OSError, ValueError) as exc: QMessageBox.warning(self, 'Import impossible', str(exc))
+            self._import_album_folder(folder)
+
+    def _import_album_folder(self, folder):
+        """Add the folder's songs in their folder-number order (01-, 02-, ...).
+
+        Importing again re-sorts songs already in the album and drops cards that never
+        got produced whose folder is gone (renamed or moved).
+        """
+        if self._busy():
+            return
+        try:
+            items = discover_album(folder)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Import impossible', str(exc))
+            return
+        dropped = drop_missing_waiting(self.project)
+        self._add(items)
+        order_like(self.project, [p for p, _ in items])
+        self._save()
+        self._refresh()
+        if dropped:
+            self.progress_text.setText(self._album_text(
+                f'{dropped} ancienne(s) chanson(s) retirée(s) (dossier renommé ou déplacé). ',
+                f'{dropped} old song(s) removed (folder renamed or moved). ') + self.progress_text.text())
 
     def _move(self, index, offset):
         if self._busy(): return
