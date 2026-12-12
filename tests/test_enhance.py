@@ -238,3 +238,105 @@ def test_cancel_between_blocks():
     ev = threading.Event(); ev.set()
     with pytest.raises(MasteringCancelled):
         enhance.apply_tone_width(np.zeros((48000, 2)), 48000, [1.0] * 12, [0.0] * 12, stop=ev)
+
+
+# ---- Task 3: glue ----
+
+def _loud_quiet(sr=48000):
+    rng = np.random.default_rng(5); x = rng.normal(0, .05, (sr * 30, 2))
+    x[sr * 15:] *= 2.5                                           # ~8 dB louder second half
+    return x, sr
+
+
+def test_glue_shrinks_spread_by_request():
+    x, sr = _loud_quiet()
+    y, rep = enhance.glue(x, sr, 0.65)
+    assert rep['spread_before_db'] - rep['spread_after_db'] == pytest.approx(0.65, abs=0.15)
+    assert enhance.short_term_spread_db(y, sr) == pytest.approx(rep['spread_after_db'], abs=0.1)
+    assert y.shape == x.shape and np.all(np.isfinite(y))
+
+
+def test_glue_fast_estimate_agrees_with_rendered_spread():
+    # the block-rate estimate used by the threshold search predicts the rendered spread
+    x, sr = _loud_quiet()
+    y, rep = enhance.glue(x, sr, 0.65)
+    assert rep['spread_predicted_db'] == pytest.approx(enhance.short_term_spread_db(y, sr), abs=0.1)
+
+
+def test_glue_light_is_smaller_than_medium():
+    x, sr = _loud_quiet()
+    assert enhance.glue(x, sr, 0.39)[1]['gr_avg_db'] < enhance.glue(x, sr, 0.65)[1]['gr_avg_db']
+
+
+def test_glue_caps_at_3db():
+    x, sr = _loud_quiet(); assert enhance.glue(x, sr, 20.0)[1]['gr_max_db'] <= 3.0 + 1e-6
+
+
+def test_glue_no_makeup_gain_and_hot_input():
+    x, sr = _loud_quiet(); x = x * 12.0                         # well above 0 dBFS (float)
+    y, rep = enhance.glue(x, sr, 0.65)
+    assert rep['gr_max_db'] > 0.0
+    assert np.all(np.abs(y) <= np.abs(x) + 1e-12)                # gain never above 1
+    assert rep['spread_before_db'] - rep['spread_after_db'] == pytest.approx(0.65, abs=0.15)
+
+
+def test_glue_has_no_gain_steps():
+    # gain = y/x on a steady 1 kHz sine with a sudden +12 dB jump: per-sample gain change < 0.01 dB
+    sr = 48000; t = np.arange(sr * 30) / sr
+    amp = np.where(t < 15.0, 10 ** (-24 / 20), 10 ** (-12 / 20))
+    s = amp * np.sin(2 * np.pi * 1000.0 * t)
+    x = np.column_stack([s, s])
+    y, rep = enhance.glue(x, sr, 0.65)
+    assert rep['gr_max_db'] > 0.5
+    ok = np.abs(x[:, 0]) > 0.5 * amp
+    idx = np.nonzero(ok)[0]
+    g_db = 20 * np.log10(y[idx, 0] / x[idx, 0])
+    step = np.abs(np.diff(g_db)) / np.diff(idx)                  # dB per sample
+    assert step.max() < 0.01
+
+
+def test_glue_off_short_and_silent():
+    x, sr = _loud_quiet()
+    y0, r0 = enhance.glue(x, sr, 0.0)
+    assert np.array_equal(y0, x) and r0['gr_avg_db'] == 0 and r0['threshold_dbfs'] is None
+    short = x[:sr * 2]; assert np.array_equal(enhance.glue(short, sr, 0.65)[0], short)
+    silent = np.zeros((sr * 10, 2)); ys, rs = enhance.glue(silent, sr, 0.65)
+    assert np.array_equal(ys, silent) and rs['gr_max_db'] == 0 and rs['spread_before_db'] is None
+
+
+def test_glue_ignores_long_silence():
+    x, sr = _loud_quiet(); pad = np.zeros((sr * 20, 2))
+    _, a = enhance.glue(x, sr, 0.65); _, b = enhance.glue(np.vstack([pad, x, pad]), sr, 0.65)
+    assert b['threshold_dbfs'] == pytest.approx(a['threshold_dbfs'], abs=0.5)
+
+
+def test_glue_other_rate_and_mono():
+    rng = np.random.default_rng(2); sr = 44100
+    x = rng.normal(0, .05, (sr * 20, 1)); x[sr * 10:] *= 2.5
+    y, rep = enhance.glue(x, sr, 0.65)
+    assert y.shape == x.shape
+    assert rep['spread_before_db'] - rep['spread_after_db'] == pytest.approx(0.65, abs=0.15)
+
+
+def test_glue_click_free():
+    # find_clicks (artifact_sweep, DEFAULT_SETTINGS['spectrum']) on glue(x) adds no click over x
+    from mastering_lab import artifact_sweep as aw
+    from mastering_lab.learning_simulate import DEFAULT_SETTINGS
+    cfg = DEFAULT_SETTINGS['spectrum']
+    sr = 48000; n = sr * 24; t = np.arange(n) / sr
+    rng = np.random.default_rng(3)
+    pink = np.cumsum(rng.standard_normal(n)); pink -= np.convolve(pink, np.ones(2000) / 2000, 'same')
+    pink = pink / np.std(pink) * 0.01
+    env = np.where((t // 4) % 2 == 0, 0.1, 0.45)                  # 4 s quiet / loud sections
+    mono = env * np.sin(2 * np.pi * 220 * t) + pink
+    x = np.column_stack([mono, mono * 0.98])
+    y, rep = enhance.glue(x, sr, 0.65)
+    assert rep['gr_max_db'] > 0.0
+    assert aw.label_findings(aw.find_clicks(x, sr, cfg), aw.find_clicks(y, sr, cfg))['added'] == []
+
+
+def test_glue_cancel():
+    ev = threading.Event(); ev.set()
+    x, sr = _loud_quiet()
+    with pytest.raises(MasteringCancelled):
+        enhance.glue(x, sr, 0.65, stop=ev)

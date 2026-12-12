@@ -279,3 +279,203 @@ def apply_tone_width(x: np.ndarray, sr: int, tone: list, side: list, *, stop=Non
     np.subtract(mid, s_out, out=y[:, 1])
     return y, {'side_db': side_moves, 'mono_fallback': fallback,
                'mono_gap_before_db': float(gap_before), 'mono_gap_after_db': float(gap_after)}
+
+
+# ---- Glue: gentle stereo-linked compressor, threshold from short-term spread ----
+
+_GLUE_RATIO = 1.6
+_GLUE_KNEE_DB = 6.0
+_GLUE_MAX_GR_DB = 3.0
+_GLUE_ATTACK_S = 0.030
+_GLUE_RELEASE_S = 0.200
+_GLUE_BLOCK_S = 0.001
+_GLUE_DET_FLOOR_DB = -120.0
+_GLUE_MAX_EVALS = 14
+_GLUE_SCAN_POINTS = 8
+_GLUE_TOL_DB = 0.05
+
+
+def _glue_off(x: np.ndarray, spread) -> tuple:
+    return x, {'gr_avg_db': 0.0, 'gr_max_db': 0.0, 'spread_before_db': spread,
+               'spread_after_db': spread, 'threshold_dbfs': None}
+
+
+def _glue_blocks(x2: np.ndarray, sr: int) -> tuple:
+    """Per 1 ms block: detector level (dB, max(L^2, R^2) mean), summed energy (all channels),
+    sample count, and the block edges in samples."""
+    n, n_ch = x2.shape
+    block = max(1, int(round(sr * _GLUE_BLOCK_S)))
+    nb = -(-n // block)
+    pad = nb * block - n
+    det = np.zeros(nb * block, dtype=np.float64)
+    energy = np.zeros(nb, dtype=np.float64)
+    for ch in range(n_ch):
+        sq = np.square(x2[:, ch])
+        if pad:
+            sq = np.concatenate([sq, np.zeros(pad)])
+        np.maximum(det, sq, out=det)
+        energy += sq.reshape(nb, block).sum(axis=1)
+        del sq
+    counts = np.full(nb, block, dtype=np.float64)
+    counts[-1] = n - (nb - 1) * block
+    power = det.reshape(nb, block).sum(axis=1) / counts
+    del det
+    level_db = 10.0 * np.log10(np.maximum(power, 10.0 ** (_GLUE_DET_FLOOR_DB / 10.0)))
+    edges = np.concatenate([[0.0], np.minimum(np.arange(1, nb + 1) * block, n).astype(np.float64)])
+    return level_db, energy, counts, edges, block
+
+
+def _glue_gr_static(level_db: np.ndarray, thr: float) -> np.ndarray:
+    """Soft-knee gain computer: gain reduction in dB (>= 0), capped at 3 dB."""
+    slope = 1.0 - 1.0 / _GLUE_RATIO
+    over = level_db - thr
+    w = _GLUE_KNEE_DB
+    gr = np.where(over <= -w / 2.0, 0.0,
+                  np.where(over >= w / 2.0, slope * over, slope * (over + w / 2.0) ** 2 / (2.0 * w)))
+    return np.minimum(gr, _GLUE_MAX_GR_DB)
+
+
+def _glue_smooth(gr: np.ndarray, block_s: float) -> np.ndarray:
+    """One-pole smoothing in dB at block rate: 30 ms attack (GR rising), 200 ms release."""
+    a_att = math.exp(-block_s / _GLUE_ATTACK_S)
+    a_rel = math.exp(-block_s / _GLUE_RELEASE_S)
+    b_att, b_rel = 1.0 - a_att, 1.0 - a_rel
+    out = np.empty(gr.size, dtype=np.float64)
+    s = 0.0
+    for i, c in enumerate(gr.tolist()):
+        if c > s:
+            s = a_att * s + b_att * c
+        else:
+            s = a_rel * s + b_rel * c
+        out[i] = s
+    return out
+
+
+def _window_spread(energy: np.ndarray, edges: np.ndarray, n: int, n_ch: int, sr: int):
+    """short_term_spread_db evaluated at block rate from per-block energy (cumulative sums;
+    energy inside a block is spread evenly over its samples)."""
+    win, hop = 3 * sr, sr
+    if n < win:
+        return None
+    cum = np.concatenate([[0.0], np.cumsum(energy)])
+    starts = np.arange(0, n - win + 1, hop, dtype=np.float64)
+    e = np.interp(starts + win, edges, cum) - np.interp(starts, edges, cum)
+    ms = np.maximum(e, 0.0) / (win * n_ch)
+    db = 10.0 * np.log10(np.maximum(ms, 1e-24))
+    db = db[db >= _SPREAD_FLOOR_DBFS]
+    if db.size < 2:
+        return None
+    return float(np.percentile(db, 95) - np.percentile(db, 10))
+
+
+def glue(x: np.ndarray, sr: int, shrink_db: float, *, stop=None) -> tuple:
+    """Gentle stereo-linked glue compressor (1.6:1, 6 dB soft knee, 30/200 ms, max 3 dB GR,
+    no make-up gain). The threshold is searched so the short-term spread shrinks by shrink_db.
+
+    Returns (y, report); report keys: gr_avg_db, gr_max_db, spread_before_db, spread_after_db,
+    threshold_dbfs (plus spread_predicted_db, the block-rate estimate, when glue runs).
+    """
+    def _check_stop() -> None:
+        if stop is not None and stop.is_set():
+            from .auto_master import MasteringCancelled
+            raise MasteringCancelled('cancelled')
+
+    if not shrink_db or shrink_db <= 0:
+        return _glue_off(x, None)
+    x2 = _as_2d(x)
+    n, n_ch = x2.shape
+    spread_before = short_term_spread_db(x2, sr)
+    if spread_before is None:
+        return _glue_off(x, None)
+    _check_stop()
+
+    level_db, energy, counts, edges, block = _glue_blocks(x2, sr)
+    block_s = block / float(sr)
+
+    # 3 s window levels (non-silent only) give the search range [p10 - 6, p95]. The top is
+    # raised to where the detector stops compressing (p99 of the 1 ms levels + half the knee):
+    # the peak-of-channels 1 ms detector reads a few dB above the plain window RMS, so at p95
+    # the glue already acts and the search could not find small shrinks.
+    win, hop = 3 * sr, sr
+    cum = np.concatenate([[0.0], np.cumsum(energy)])
+    starts = np.arange(0, n - win + 1, hop, dtype=np.float64)
+    wl = 10.0 * np.log10(np.maximum(
+        (np.interp(starts + win, edges, cum) - np.interp(starts, edges, cum)) / (win * n_ch), 1e-24))
+    wl = wl[wl >= _SPREAD_FLOOR_DBFS]
+    t_lo = float(np.percentile(wl, 10)) - 6.0
+    active = level_db >= _SPREAD_FLOOR_DBFS
+    t_hi = float(np.percentile(wl, 95))
+    if active.any():
+        t_hi = max(t_hi, float(np.percentile(level_db[active], 99)) + _GLUE_KNEE_DB / 2.0)
+    base = _window_spread(energy, edges, n, n_ch, sr)
+
+    cache: dict = {}
+
+    def _evaluate(thr: float) -> tuple:
+        _check_stop()
+        gr = _glue_smooth(_glue_gr_static(level_db, thr), block_s)
+        g2 = 10.0 ** (-gr / 10.0)
+        after = _window_spread(energy * g2, edges, n, n_ch, sr)
+        change = (base - after) if (base is not None and after is not None) else 0.0
+        cache[thr] = (change, gr, after)
+        return change, gr, after
+
+    # Coarse scan from the highest threshold down. The 3 dB cap makes the spread change rise
+    # and then fall again as the threshold drops, so plain bisection over the whole range can
+    # go the wrong way; the scan brackets the first crossing on the rising (monotone) side.
+    target = float(shrink_db)
+    scan = np.linspace(t_hi, t_lo, _GLUE_SCAN_POINTS)
+    best_thr, best_err = None, math.inf
+    bracket = None
+    prev = None
+    for thr in scan.tolist():
+        change = _evaluate(thr)[0]
+        err = abs(change - target)
+        if err < best_err:
+            best_thr, best_err = thr, err
+        if err <= _GLUE_TOL_DB:
+            bracket = None
+            break
+        if change > target and prev is not None:
+            bracket = (prev, thr)      # change(prev) < target < change(thr)
+            break
+        if change > target and prev is None:
+            break                      # even the highest threshold over-shrinks: keep it
+        prev = thr
+
+    if bracket is not None and best_err > _GLUE_TOL_DB:
+        hi_thr, lo_thr = bracket       # hi_thr shrinks too little, lo_thr too much
+        for _ in range(_GLUE_MAX_EVALS - len(cache)):
+            mid = 0.5 * (hi_thr + lo_thr)
+            change = _evaluate(mid)[0]
+            err = abs(change - target)
+            if err < best_err:
+                best_thr, best_err = mid, err
+            if err <= _GLUE_TOL_DB:
+                break
+            if change > target:
+                lo_thr = mid
+            else:
+                hi_thr = mid
+    # No bracket and no hit: best_thr is the scan point closest to the target (the cap wins).
+
+    _, gr, predicted = cache[best_thr]
+    _check_stop()
+
+    centres = edges[:-1] + (counts - 1.0) / 2.0
+    gain_blocks = 10.0 ** (-gr / 20.0)
+    y = np.empty_like(x2)
+    chunk = 1 << 20
+    for a in range(0, n, chunk):
+        b = min(n, a + chunk)
+        g = np.interp(np.arange(a, b, dtype=np.float64), centres, gain_blocks)
+        np.multiply(x2[a:b], g[:, None], out=y[a:b])
+    if np.asarray(x).ndim == 1:
+        y = y[:, 0]
+
+    gr_avg = float(gr[active].mean()) if active.any() else 0.0
+    return y, {'gr_avg_db': gr_avg, 'gr_max_db': float(gr.max()),
+               'spread_before_db': float(spread_before),
+               'spread_after_db': short_term_spread_db(y, sr),
+               'threshold_dbfs': float(best_thr),
+               'spread_predicted_db': predicted}
