@@ -99,3 +99,142 @@ def test_packaged_target_matches_spec_table():
     t = enhance.load_target(None)
     assert all(abs(a - b) <= 1.0 for a, b in zip(t['mid_db'], SPEC_MID))
     assert 0.8 <= t['glue_spread_db'] <= 1.8
+
+
+# ---- Task 2: tone and width moves, curves, FIR application, mono check ----
+
+import threading
+
+from mastering_lab.auto_master import MasteringCancelled
+
+
+def _rms_db(v):
+    return 20.0 * np.log10(np.sqrt(np.mean(np.square(v))))
+
+
+def test_tone_moves_scale_linearly_and_clamp():
+    song = [-40.0] * 12; target = [-38.0] * 12
+    assert enhance.tone_moves(song, target, 0.0) == [0.0] * 12
+    assert enhance.tone_moves(song, target, 0.3) == pytest.approx([0.6] * 12)
+    assert enhance.tone_moves(song, target, 0.5) == pytest.approx([1.0] * 12)
+    far = enhance.tone_moves([-50.0] * 12, [-38.0] * 12, 0.5)
+    assert max(far) == 3.0
+    assert min(enhance.tone_moves([-30.0] * 12, [-38.0] * 12, 0.5)) == -3.0   # past target: pulled back
+
+
+def test_tone_never_overshoots_target():
+    for song in (-45.0, -39.0, -37.0, -30.0):
+        m = enhance.tone_moves([song] * 12, [-38.0] * 12, 0.5)[0]
+        assert abs((song + m) - (-38.0)) <= abs(song - (-38.0))
+
+
+def test_quiet_air_band_left_alone():
+    song = [-40.0] * 11 + [-80.0]
+    assert enhance.tone_moves(song, [-38.0] * 12, 0.5)[11] == 0.0
+
+
+def test_tone_and_width_none_gives_zero():
+    song = [-40.0] * 11 + [None]
+    assert enhance.tone_moves(song, [-38.0] * 12, 0.5)[11] == 0.0
+    assert enhance.width_moves([-10.0] * 11 + [None], [-2.0] * 12, 0.5)[11] == 0.0
+
+
+def test_width_moves_clamp_and_no_low_bands():
+    w = enhance.width_moves([-10.0] * 12, [-2.0] * 12, 0.5)
+    assert w[0] == w[1] == 0.0 and all(v == 3.0 for v in w[2:])
+    assert min(enhance.width_moves([0.0] * 12, [-10.0] * 12, 0.5)) == -1.0
+
+
+def test_side_curve_is_zero_below_150():
+    f = np.array([20., 100., 149., 150., 400.])
+    c = enhance.curve_db(f, [2.0] * 12, zero_below_hz=150.0)
+    assert list(c[:4]) == [0.0, 0.0, 0.0, 0.0] and c[4] == pytest.approx(2.0, abs=0.01)
+
+
+def test_curve_is_smooth_no_steps():
+    f = np.geomspace(20, 20000, 4000)
+    c = enhance.curve_db(f, [0, 3, -3, 3, -3, 3, -3, 3, -3, 3, -3, 0])
+    assert np.max(np.abs(np.diff(c))) < 0.1
+
+
+def test_apply_tone_hits_band_gain_and_keeps_length():
+    # +2 dB in 1-2 kHz only: a 1.4 kHz sine gains 2 +/- 0.3 dB; a 100 Hz sine gains < 0.3 dB
+    sr = 48000
+    t = np.arange(sr * 3) / sr
+    tone = [0.0] * 12
+    tone[5] = 2.0
+    mid = slice(sr // 2, -sr // 2)
+    for hz, want, tol in ((1400.0, 2.0, 0.3), (100.0, 0.0, 0.3)):
+        s = 0.1 * np.sin(2 * np.pi * hz * t)
+        x = np.column_stack([s, s])
+        y, rep = enhance.apply_tone_width(x, sr, tone, [0.0] * 12)
+        assert y.shape == x.shape
+        gain = _rms_db(y[mid, 0]) - _rms_db(x[mid, 0])
+        assert abs(gain - want) < tol, (hz, gain)
+        assert rep['mono_fallback'] is False
+
+
+def test_side_only_gain_leaves_mid_alone():
+    # side moves +2 dB, tone 0: mid RMS unchanged within 0.05 dB; side above 400 Hz up 2 +/- 0.3 dB;
+    # side content at 80 Hz unchanged within 0.1 dB
+    sr = 48000
+    n = sr * 3
+    t = np.arange(n) / sr
+    m = np.random.default_rng(5).normal(0, .1, n)
+    side_moves = [0.0, 0.0] + [2.0] * 10
+    mid = slice(sr // 2, -sr // 2)
+    for hz, want, tol in ((1000.0, 2.0, 0.3), (80.0, 0.0, 0.1)):
+        s = 0.01 * np.sin(2 * np.pi * hz * t)
+        x = np.column_stack([m + s, m - s])
+        y, rep = enhance.apply_tone_width(x, sr, [0.0] * 12, side_moves)
+        ym = (y[:, 0] + y[:, 1]) / 2.0
+        ys = (y[:, 0] - y[:, 1]) / 2.0
+        assert abs(_rms_db(ym[mid]) - _rms_db(m[mid])) < 0.05
+        assert abs(_rms_db(ys[mid]) - _rms_db(s[mid]) - want) < tol, (hz,)
+        assert rep['mono_fallback'] is False and rep['side_db'] == side_moves
+
+
+def test_mono_fallback_halves_side():
+    # anti-phase-heavy signal (side louder than mid) with side +3 dB: report['mono_fallback'] is True
+    # and report['side_db'] equals half the requested moves
+    sr = 48000
+    rng = np.random.default_rng(6)
+    a = rng.normal(0, .1, sr * 4)
+    b = rng.normal(0, .02, sr * 4)
+    x = np.column_stack([a + b, -0.8 * a + b])
+    moves = [0.0, 0.0] + [3.0] * 10
+    y, rep = enhance.apply_tone_width(x, sr, [0.0] * 12, moves)
+    assert rep['mono_fallback'] is True
+    assert rep['side_db'] == pytest.approx([v / 2 for v in moves])
+    assert np.isfinite(rep['mono_gap_before_db']) and np.isfinite(rep['mono_gap_after_db'])
+    assert np.all(np.isfinite(y))
+
+
+def test_dual_mono_is_finite_and_unchanged_side():
+    x = np.repeat(np.random.default_rng(4).normal(0, .1, (48000 * 4, 1)), 2, axis=1)
+    shape = enhance.measure_shape(x, 48000)
+    side = enhance.width_moves(shape['side_vs_mid_db'], [-5.5] * 12, 0.5)
+    y, rep = enhance.apply_tone_width(x, 48000, [0.0] * 12, side)
+    assert np.all(np.isfinite(y)) and np.allclose(y[:, 0], y[:, 1], atol=1e-6)
+    assert np.isfinite(rep['mono_gap_after_db'])
+
+
+@pytest.mark.parametrize('sr', [44100, 32000])
+def test_other_rates(sr):
+    # apply_tone_width on 3 s of noise at sr: same shape out, finite; at 32 kHz tone_moves[11] == 0
+    # when measure_shape gives None for that band
+    x = np.random.default_rng(7).normal(0, .1, (sr * 3, 2))
+    shape = enhance.measure_shape(x, sr)
+    tone = enhance.tone_moves(shape['mid_db'], [-40.0] * 12, 0.5)
+    side = enhance.width_moves(shape['side_vs_mid_db'], [-5.5] * 12, 0.5)
+    y, rep = enhance.apply_tone_width(x, sr, tone, side)
+    assert y.shape == x.shape and np.all(np.isfinite(y))
+    assert np.isfinite(rep['mono_gap_after_db'])
+    if sr == 32000:
+        assert shape['mid_db'][11] is None and tone[11] == 0.0
+
+
+def test_cancel_between_blocks():
+    ev = threading.Event(); ev.set()
+    with pytest.raises(MasteringCancelled):
+        enhance.apply_tone_width(np.zeros((48000, 2)), 48000, [1.0] * 12, [0.0] * 12, stop=ev)

@@ -142,3 +142,140 @@ def learn_target(pairs: list) -> dict:
         'learned_from': names,
         'date': date.today().isoformat(),
     }
+
+
+# ---- Tone and width moves, EQ curves, linear-phase FIR, mono check ----
+
+_TONE_LIMIT_DB = 3.0
+_SIDE_MIN_DB, _SIDE_MAX_DB = -1.0, 3.0
+_AIR_FLOOR_DB = -75.0          # band 11 (16-20 kHz) below this re LUFS is left alone
+_SIDE_ZERO_BELOW_HZ = 150.0
+_MONO_GAP_LIMIT_DB = 0.5
+_FIR_SECONDS = 0.085
+
+
+def _clamp(v: float, lo: float, hi: float) -> float:
+    return float(min(hi, max(lo, v)))
+
+
+def tone_moves(song_mid: list, target_mid: list, strength: float) -> list:
+    """Per-band tone moves in dB: strength x (target - song), clamped to +/-3 dB."""
+    out = []
+    for i, (s, t) in enumerate(zip(song_mid, target_mid)):
+        if s is None or t is None or (i == 11 and s < _AIR_FLOOR_DB):
+            out.append(0.0)
+            continue
+        out.append(_clamp(strength * (t - s), -_TONE_LIMIT_DB, _TONE_LIMIT_DB))
+    return out
+
+
+def width_moves(song_sm: list, target_sm: list, strength: float) -> list:
+    """Per-band side moves in dB: strength x (target - song), clamped to -1..+3 dB; bands 0-1 are 0."""
+    out = []
+    for i, (s, t) in enumerate(zip(song_sm, target_sm)):
+        if i < 2 or s is None or t is None:
+            out.append(0.0)
+            continue
+        out.append(_clamp(strength * (t - s), _SIDE_MIN_DB, _SIDE_MAX_DB))
+    return out
+
+
+def curve_db(freqs: np.ndarray, moves: list, *, zero_below_hz: float | None = None) -> np.ndarray:
+    """Smooth gain curve (dB): linear in log10(f) across band centres, flat outside the end centres.
+
+    With zero_below_hz the gain is 0 at and below that frequency and ramps linearly in log-f
+    from 0 there up to the curve value at the 120-250 Hz band centre.
+    """
+    f = np.asarray(freqs, dtype=np.float64)
+    logf = np.log10(np.maximum(f, 1e-3))
+    logc = np.log10(np.asarray(BAND_CENTRES_HZ))
+    vals = np.asarray([0.0 if m is None else float(m) for m in moves], dtype=np.float64)
+    c = np.interp(logf, logc, vals)
+    if zero_below_hz is not None:
+        c = c.copy()
+        lz = math.log10(zero_below_hz)
+        lr = float(logc[2])
+        if lr > lz:
+            ramp = (f > zero_below_hz) & (logf < lr)
+            c[ramp] = float(np.interp(lr, logc, vals)) * (logf[ramp] - lz) / (lr - lz)
+        c[f <= zero_below_hz] = 0.0
+    return c
+
+
+def _numtaps(sr: int) -> int:
+    return 2 * int(round(sr * _FIR_SECONDS)) + 1
+
+
+def _design_fir(sr: int, db: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    from scipy.signal import firwin2
+    return firwin2(_numtaps(sr), grid, 10.0 ** (db / 20.0), fs=sr)
+
+
+def _fir_grid(sr: int) -> np.ndarray:
+    nyq = sr / 2.0
+    inner = np.geomspace(5.0, nyq * 0.999, 1024)
+    return np.concatenate([[0.0], inner, [nyq]])
+
+
+def _mono_gap_db(mid: np.ndarray, side: np.ndarray, sr: int) -> float:
+    """LUFS(stereo) - LUFS(mono fold with M in both channels). Always finite."""
+    stereo = np.column_stack([mid + side, mid - side])
+    loud = float(_lufs_i(stereo, sr))
+    del stereo
+    mono = float(_lufs_i(np.column_stack([mid, mid]), sr))
+    gap = loud - mono
+    return gap if math.isfinite(gap) else 0.0
+
+
+def apply_tone_width(x: np.ndarray, sr: int, tone: list, side: list, *, stop=None) -> tuple:
+    """Mid gets FIR(tone); side gets FIR(tone + side curve). Linear phase, zero delay.
+
+    Mono check: the stereo-minus-mono gap is measured after the tone stage and after width;
+    if it grows by more than 0.5 dB the side moves are halved once.
+    """
+    from scipy.signal import oaconvolve
+
+    def _conv(sig: np.ndarray, h: np.ndarray) -> np.ndarray:
+        if stop is not None and stop.is_set():
+            from .auto_master import MasteringCancelled
+            raise MasteringCancelled('cancelled')
+        return oaconvolve(sig, h, mode='same')
+
+    x = _as_2d(x)
+    n_ch = x.shape[1]
+    grid = _fir_grid(sr)
+    tone_db = curve_db(grid, tone)
+    h_tone = _design_fir(sr, tone_db, grid)
+    side_moves = [float(v) for v in side]
+
+    if n_ch == 1:
+        y = _conv(x[:, 0], h_tone)[:, None]
+        return y, {'side_db': [0.0] * 12, 'mono_fallback': False,
+                   'mono_gap_before_db': 0.0, 'mono_gap_after_db': 0.0}
+
+    mid = _conv((x[:, 0] + x[:, 1]) / 2.0, h_tone)
+    s_raw = (x[:, 0] - x[:, 1]) / 2.0
+    s_tone = _conv(s_raw, h_tone)
+    gap_before = _mono_gap_db(mid, s_tone, sr)
+
+    def _side_stage(moves: list) -> np.ndarray:
+        if not any(moves):
+            return s_tone
+        db = tone_db + curve_db(grid, moves, zero_below_hz=_SIDE_ZERO_BELOW_HZ)
+        return _conv(s_raw, _design_fir(sr, db, grid))
+
+    s_out = _side_stage(side_moves)
+    gap_after = _mono_gap_db(mid, s_out, sr)
+    fallback = False
+    if gap_after - gap_before > _MONO_GAP_LIMIT_DB:
+        fallback = True
+        side_moves = [v / 2.0 for v in side_moves]
+        s_out = _side_stage(side_moves)
+        gap_after = _mono_gap_db(mid, s_out, sr)
+    del s_tone, s_raw
+
+    y = np.empty((x.shape[0], 2), dtype=np.float64)
+    np.add(mid, s_out, out=y[:, 0])
+    np.subtract(mid, s_out, out=y[:, 1])
+    return y, {'side_db': side_moves, 'mono_fallback': fallback,
+               'mono_gap_before_db': float(gap_before), 'mono_gap_after_db': float(gap_after)}
