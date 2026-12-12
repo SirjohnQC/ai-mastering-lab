@@ -232,6 +232,14 @@ def test_before_after_play_and_verdict(tmp_path, qapp):
     assert record['stems']['Bass']['hermes_reasons']['B:sat'] == '<b>Warm</b> it up'
     block.prefer_buttons['after'].click()
     assert premaster_record(load_state(tmp_path), track['path'], h)['owner_verdict'] == 'after'
+    block = page.blocks[track['path']]
+    # the choice must be visible: a check mark and a highlight on the chosen button only
+    assert block.prefer_buttons['after'].text() == '✓ After'
+    assert block.prefer_buttons['before'].text() == 'Before'
+    assert block.prefer_buttons['after'].isChecked() and not block.prefer_buttons['same'].isChecked()
+    from mastering_lab.learning_ui import STYLE
+    assert all(b.objectName() == 'learningPrefer' for b in block.prefer_buttons.values())
+    assert 'QPushButton#learningPrefer:checked' in STYLE
     page.set_language('fr')
     assert block.before_button.text() == '▶ Avant' and block.premaster_caption.text() == '(même volume)'
     page.close()

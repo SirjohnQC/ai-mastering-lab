@@ -36,7 +36,10 @@ STYLE = ('QFrame#learningCard {background:#1b1d29;border:1px solid #3a3d50;borde
          'QPushButton#learningStar {font-size:17px;padding:0 3px;border:none;background:transparent;'
          'color:#f5d77a} QPushButton#learningStar:disabled {color:#5c6070}'
          'QPushButton#learningLink {border:none;background:transparent;color:#c5b8ff;'
-         'text-decoration:underline}')
+         'text-decoration:underline}'
+         'QPushButton#learningPrefer {padding:5px 12px;border:1px solid #3a3d50}'
+         'QPushButton#learningPrefer:checked {background:#6256be;color:white;font-weight:700;'
+         'border:2px solid #c5b8ff}')
 HIGHLIGHT = f'QFrame#learningRateRow {{border:2px solid {ACCENT};border-radius:6px}}'
 
 
@@ -284,6 +287,7 @@ class _TrackBlock(QFrame):
         self.prefer_buttons = {}
         for verdict in ('before', 'after', 'same'):
             b = QPushButton()
+            b.setObjectName('learningPrefer')
             b.setCheckable(True)
             b.clicked.connect(lambda _=False, v=verdict: page._premaster_verdict(track['path'], v))
             pref.addWidget(b)
@@ -465,8 +469,8 @@ class _TrackBlock(QFrame):
         self.prefer_frame.setVisible(shown and verdict is not False)
         self.prefer_label.setText(_t(lang, 'premaster_prefer'))
         for key, b in self.prefer_buttons.items():
-            b.setText(_t(lang, f'prefer_{key}'))
             b.setChecked(verdict == key)
+            b.setText(('✓ ' if verdict == key else '') + _t(lang, f'prefer_{key}'))
 
     def _update_artifacts(self, lang, shown, master_findings):
         """The "Hidden artifacts" row, for songs made from stems, once the master's check is in."""
