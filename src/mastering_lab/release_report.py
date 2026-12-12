@@ -310,6 +310,10 @@ def what_was_done(result: dict) -> list[tuple[str, str]]:
     if isinstance(sizzle, dict) and sizzle:
         names = _stem_names(sizzle)
         items.append((f'Réduction des sifflements sur : {names}', f'De-sizzle applied on: {names}'))
+    enh = r.get('enhance')
+    summary = enh.get('summary') if isinstance(enh, dict) else None
+    if isinstance(summary, dict) and summary.get('fr') and summary.get('en'):
+        items.append((summary['fr'], summary['en']))
     if selected:
         items.append((f'Mix choisi : {selected}', f'Chosen mix: {selected}'))
     lim = r.get('limiter') if isinstance(r.get('limiter'), dict) else {}

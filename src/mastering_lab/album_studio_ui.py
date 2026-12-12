@@ -1,6 +1,7 @@
 """Album Studio — WAV batch mastering and evaluated stem mix candidates."""
 from __future__ import annotations
 
+import functools
 import json
 import threading
 from pathlib import Path
@@ -43,8 +44,9 @@ class AlbumBatchWorker(QThread):
     done = Signal(bool)                   # cancelled
 
     def __init__(self, entries, target, parent=None, *, reference_path=None, external_reference_wav=None, eq_root=None, eq_plugin=None, auto_cleanup=True,
-                 premaster=False, root=None):
+                 premaster=False, root=None, enhance: str = 'off'):
         super().__init__(parent)
+        self.enhance = enhance
         self.premaster = bool(premaster)
         # The app root (holds settings/): the pre-master reads calibration from it and its
         # signature must be computed against the same root (ruling R5).
@@ -82,11 +84,26 @@ class AlbumBatchWorker(QThread):
         from .album_stem_pipeline import can_reuse_master, master_stem_folder, master_album_stereo
         from .album_export_naming import rename_album_master
         from .album_stem_pipeline import master_album_with_eq
-        master = master_song
+        from .enhance import STRENGTHS, load_target, signature as enhance_signature_for
+        strength = STRENGTHS.get(self.enhance, 0.0)   # an unknown value means Off
+        target = None
+        if strength > 0:
+            try:
+                target = load_target(self.root)
+            except (ValueError, OSError) as exc:
+                for idx, _row in self.entries:
+                    self.item.emit(idx, 'error', None,
+                        f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez settings/enhance_target.json.')
+                self.done.emit(False)
+                return
+        enhance_sig = enhance_signature_for(strength, target)
+        enhance_kw = {'enhance': strength, 'enhance_target': target} if strength > 0 else {}
+        master = functools.partial(master_song, **enhance_kw)
         if self.eq_plugin is not None:
-            def master(source, target, *, stop):
-                return master_album_with_eq(source, target, root=self.eq_root,
+            def master(source, target_dir, *, stop):
+                return master_album_with_eq(source, target_dir, root=self.eq_root,
                     plugin=self.eq_plugin, reference_path=self.reference_path, stop=stop,
+                    **enhance_kw,
                     progress=lambda message: self.stage.emit(finished, count, message))
         count = len(self.entries)
         finished = 0
@@ -97,7 +114,8 @@ class AlbumBatchWorker(QThread):
             if can_reuse_master(row, external_reference_wav=self.external_reference_wav,
                                 corrective_eq=self.eq_plugin is not None,
                                 auto_cleanup=self.auto_cleanup, premaster=use,
-                                premaster_signature=self._premaster_signature(row)):
+                                premaster_signature=self._premaster_signature(row),
+                                enhance_signature=enhance_sig):
                 self.item.emit(idx, 'qc_pass', row.get('result'), '')
             elif (row['kind'] == 'stems' and not Path(row['path']).is_dir()) or (row['kind'] == 'stereo' and not Path(row['path']).is_file()):
                 self.item.emit(idx, 'error', None, 'Source audio introuvable')

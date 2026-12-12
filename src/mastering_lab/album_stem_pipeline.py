@@ -36,7 +36,8 @@ def source_signature(path: str | Path, kind: str) -> str:
 
 
 def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=False, auto_cleanup=False,
-                     premaster: bool = False, premaster_signature: str | None = None) -> bool:
+                     premaster: bool = False, premaster_signature: str | None = None,
+                     enhance_signature: str = 'off') -> bool:
     """`premaster_signature` is `premaster.signature_for(folder, root)`, computed by the caller."""
     result = row.get('result') or {}
     if row.get('force_reproduce'):
@@ -52,6 +53,9 @@ def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=Fa
     if result.get('ffmpeg_normalization_mode') == 'dynamic':
         return False
     if bool(result.get('album_corrective_eq')) != bool(corrective_eq):
+        return False
+    # Enhance strength or target changed: the master is out of date (stereo and stems alike).
+    if result.get('enhance_signature', 'off') != enhance_signature:
         return False
     master = result.get('file')
     if not master or not Path(master).is_file():
@@ -114,7 +118,8 @@ def can_reuse_master(row: dict, *, external_reference_wav=None, corrective_eq=Fa
 
 
 def master_album_with_eq(source, output_dir, *, root, plugin, reference_path=None,
-                         stop=None, progress=None):
+                         stop=None, progress=None, enhance: float = 0.0,
+                         enhance_target: dict | None = None):
     """Apply the opt-in, bounded EQ before measuring and mastering the result."""
     from .auto_master import master_song, MasteringCancelled
     from .ai_fx_intelligence import propose_for_wav, render_approved_eq
@@ -138,7 +143,8 @@ def master_album_with_eq(source, output_dir, *, root, plugin, reference_path=Non
         eq = render_approved_eq(source, plan, root=root, plugin=plugin, progress=notify)
         mastering_input = eq['after']
     check_cancelled()
-    result = master_song(mastering_input, output_dir, stop=stop)
+    extra = {'enhance': enhance, 'enhance_target': enhance_target} if enhance > 0 else {}
+    result = master_song(mastering_input, output_dir, stop=stop, **extra)
     result['album_corrective_eq'] = eq
     sidecar = Path(result['file']).with_suffix('.qc.json')
     temporary = sidecar.with_suffix('.json.tmp')

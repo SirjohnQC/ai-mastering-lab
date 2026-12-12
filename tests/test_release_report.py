@@ -94,3 +94,10 @@ def test_markers_keep_canvas_size(tmp_path):
                            sample_rate=RATE, duration_s=20.0)
     assert marked.size == base.size
     assert np.any(np.asarray(marked) != np.asarray(base))
+
+
+def test_what_was_done_has_enhance_line():
+    from mastering_lab.release_report import what_was_done
+    r = {'enhance': {'summary': {'fr': 'Enhance (Moyen) : x', 'en': 'Enhance (Medium): x'}}}
+    assert ('Enhance (Moyen) : x', 'Enhance (Medium): x') in what_was_done(r)
+    assert not any('Enhance' in a for a, _ in what_was_done({'enhance': {}}))
