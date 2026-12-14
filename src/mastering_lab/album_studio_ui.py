@@ -91,9 +91,13 @@ class AlbumBatchWorker(QThread):
             try:
                 target = load_target(self.root)
             except (ValueError, OSError) as exc:
-                for idx, _row in self.entries:
-                    self.item.emit(idx, 'error', None,
-                        f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez settings/enhance_target.json.')
+                msg = (f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez '
+                       f'settings/enhance_target.json, ou choisissez Désactivé. / '
+                       f'Enhance: invalid target ({exc}). Next: fix or delete '
+                       f'settings/enhance_target.json, or pick Off.')
+                for idx, row in self.entries:
+                    # Backstop: keep each song's finished master; only the message changes.
+                    self.item.emit(idx, row.get('status', 'waiting'), row.get('result'), msg)
                 self.done.emit(False)
                 return
         enhance_sig = enhance_signature_for(strength, target)
@@ -1399,7 +1403,7 @@ class AlbumStudioPage(QWidget):
         self.enhance_next.setStyleSheet('color:#aaa3ff;background:transparent')
         layout.addWidget(self.enhance_next)
         self._update_enhance_hint()
-        advanced_toggle =QPushButton(self._album_text('Réglages de production', 'Production settings'))
+        advanced_toggle = QPushButton(self._album_text('Réglages de production', 'Production settings'))
         advanced_toggle.setCheckable(True)
         layout.addWidget(advanced_toggle)
         advanced = QWidget(self)
@@ -1732,9 +1736,14 @@ class AlbumStudioPage(QWidget):
         if not result.get('file'):
             return '', ''
         from .enhance import STRENGTHS, signature
-        target = self._enhance_target()
-        if target is not None:
-            current = signature(STRENGTHS.get(self.enhance.currentData(), 0.0), target)
+        strength = STRENGTHS.get(self.enhance.currentData(), 0.0)
+        # Off needs no target: an Enhanced song is stale at Off even with an unreadable target.
+        current = 'off' if not strength else None
+        if strength:
+            target = self._enhance_target()
+            if target is not None:
+                current = signature(strength, target)
+        if current is not None:
             if result.get('enhance_signature', 'off') != current:
                 return (self._album_text('Enhance périmé (réglage changé)',
                                          'Enhance out of date (setting changed)'),
@@ -2497,6 +2506,18 @@ class AlbumStudioPage(QWidget):
                     self.progress_text.setText(
                         'Référence d’album sélectionnée, mais master QC en attente : '
                         'prémix guidé par les préférences habituelles.')
+        from .enhance import STRENGTHS
+        if STRENGTHS.get(self.enhance.currentData(), 0.0) > 0:
+            try:
+                from .enhance import load_target
+                load_target(self.root)
+            except (ValueError, OSError) as exc:
+                QMessageBox.warning(self, 'Enhance', self._album_text(
+                    f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez '
+                    f'settings/enhance_target.json, ou choisissez Désactivé.',
+                    f'Enhance: invalid target ({exc}). Next: fix or delete '
+                    f'settings/enhance_target.json, or pick Off.'))
+                return
         eq_plugin = None
         if self.album_eq.isChecked():
             from .plugin_registry import selected_proq4

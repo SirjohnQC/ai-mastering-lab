@@ -83,7 +83,7 @@ def test_changing_level_after_master_reenables_and_says_next(page, tmp_path):
     assert not page.master_run.isEnabled()
     page.master_enhance.setCurrentIndex(page.master_enhance.findData('off'))
     assert page.master_run.isEnabled()
-    assert page.master_status.text() == 'Next: click ✦ AUTO MASTER to apply Enhance.'
+    assert page.master_status.text() == 'Next: click ✦ AUTO MASTER to apply the new Enhance setting.'
 
 
 def _run_worker(monkeypatch, tmp_path, **kw):
@@ -119,7 +119,8 @@ def test_worker_bad_target_fails_with_next_step(monkeypatch, tmp_path, content):
     kw, failures = _run_worker(monkeypatch, tmp_path, enhance='light', root=tmp_path)
     assert not kw
     assert failures and failures[0].startswith('Enhance : cible invalide (')
-    assert failures[0].endswith('Prochaine étape : corrigez ou supprimez settings/enhance_target.json.')
+    assert 'Prochaine étape : corrigez ou supprimez settings/enhance_target.json, ou choisissez Désactivé.' in failures[0]
+    assert failures[0].endswith('Next: fix or delete settings/enhance_target.json, or pick Off.')
 
 
 def test_report_shows_enhance_line():
@@ -127,3 +128,13 @@ def test_report_shows_enhance_line():
     assert 'Enhance (Medium): x' in format_master_result(r, 'en')[1]
     assert 'Enhance (Moyen) : x' in format_master_result(r, 'fr')[1]
     assert 'Enhance' not in format_master_result(base_result(), 'en')[1]
+
+
+def test_selector_is_retranslated_on_language_switch(page):
+    assert page.master_enhance.itemText(0) == 'Off'
+    ui_language.set_language('fr')
+    page._language = 'fr'
+    page._apply_language()
+    from mastering_lab.enhance import LEVEL_NAMES
+    assert page.master_enhance.itemText(0) == LEVEL_NAMES['off'][0]
+    assert page.master_enhance.toolTip().startswith('Finition douce')

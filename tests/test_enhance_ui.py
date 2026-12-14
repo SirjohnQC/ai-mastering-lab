@@ -125,3 +125,26 @@ def test_bad_target_does_not_crash_card(album, tmp_path):
     assert album._enhance_card_text(track) == ('', '')
     album.project['tracks'] = [track]
     album._refresh()
+
+
+def test_run_with_bad_target_warns_and_keeps_project(album, tmp_path, monkeypatch):
+    from mastering_lab import album_studio_ui
+    (tmp_path / 'settings' / 'enhance_target.json').write_text('{}', encoding='utf-8')
+    track = _produced(tmp_path)
+    album.project['tracks'] = [track]
+    shown = []
+    monkeypatch.setattr(album_studio_ui.QMessageBox, 'warning',
+                        lambda *a, **k: shown.append(a[-1]))
+    album.enhance.setCurrentIndex(album.enhance.findData('medium'))
+    album._run()
+    assert getattr(album, '_worker', None) is None
+    assert len(shown) == 1 and 'Next: fix or delete settings/enhance_target.json, or pick Off.' in shown[0]
+    assert album.project['tracks'][0]['result'] == track['result']
+
+
+def test_off_with_bad_target_still_flags_enhanced_song_stale(album, tmp_path):
+    (tmp_path / 'settings' / 'enhance_target.json').write_text('{}', encoding='utf-8')
+    album._enhance_target_cache = None
+    album.enhance.setCurrentIndex(album.enhance.findData('off'))
+    track = _produced(tmp_path, enhance_signature='enhance:0.5:abc')
+    assert album._enhance_card_text(track)[0] == 'Enhance out of date (setting changed)'

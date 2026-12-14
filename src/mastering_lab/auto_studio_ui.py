@@ -144,7 +144,10 @@ class AutoMasterWorker(QThread):
                     target = load_target(self.root)
                 except (ValueError, OSError) as exc:
                     self.failed.emit(
-                        f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez settings/enhance_target.json.')
+                        f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez '
+                        f'settings/enhance_target.json, ou choisissez Désactivé. / '
+                        f'Enhance: invalid target ({exc}). Next: fix or delete '
+                        f'settings/enhance_target.json, or pick Off.')
                     return
                 enhance_kw = {'enhance': strength, 'enhance_target': target}
             result = master_song(self.source, self.output_dir,
@@ -875,11 +878,7 @@ class AutoStudioPage(QWidget):
         self.master_enhance = QComboBox()
         for level, (fr_name, en_name) in LEVEL_NAMES.items():
             self.master_enhance.addItem(self._enhance_text(fr_name, en_name), level)
-        self.master_enhance.setToolTip(self._enhance_text(
-            'Finition douce à la Mixea : médiums plus clairs, un peu plus de basses et de présence, '
-            'un peu plus large. Moyen = la moitié de Mixea.',
-            'Gentle Mixea-style polish: clearer middle, a bit more bass and presence, a bit wider. '
-            'Medium is half of Mixea.'))
+        self.master_enhance.setToolTip(self._enhance_tooltip())
         self.master_enhance.setCurrentIndex(self.master_enhance.findData(self._load_enhance_level()))
         self.master_enhance.currentIndexChanged.connect(self._enhance_changed)
         enhance_row.addWidget(self.master_enhance)
@@ -1008,6 +1007,13 @@ class AutoStudioPage(QWidget):
         self.album_header_button.setText(tr(lang, 'album'))
         self.references_header_button.setText(tr(lang, 'references'))
         self.subtitle_label.setText(tr(lang, 'intro'))
+        if hasattr(self, 'master_enhance'):
+            from .enhance import LEVEL_NAMES
+            for level, (fr_name, en_name) in LEVEL_NAMES.items():
+                i = self.master_enhance.findData(level)
+                if i >= 0:
+                    self.master_enhance.setItemText(i, self._enhance_text(fr_name, en_name))
+            self.master_enhance.setToolTip(self._enhance_tooltip())
         for i, key in enumerate(('import','produce','compare','master')):
             self.nav[i].setText(f'{i + 1:02d}  {tr(lang, key)}')
             self.nav[i].setAccessibleName(tr(lang, key))
@@ -2070,6 +2076,13 @@ class AutoStudioPage(QWidget):
     def _enhance_text(self, french, english):
         return english if self._language == 'en' else french
 
+    def _enhance_tooltip(self):
+        return self._enhance_text(
+            'Finition douce à la Mixea : médiums plus clairs, un peu plus de basses et de présence, '
+            'un peu plus large. Moyen = la moitié de Mixea.',
+            'Gentle Mixea-style polish: clearer middle, a bit more bass and presence, a bit wider. '
+            'Medium is half of Mixea.')
+
     def _enhance_settings_path(self):
         return self.root / 'settings' / 'auto_master_settings.json'
 
@@ -2131,10 +2144,11 @@ class AutoStudioPage(QWidget):
         elif (self._master_result is not None and not running
               and self._master_completed_key is not None):
             key = self._master_key()
-            if key is not None and key[:-1] == self._master_completed_key[:-1]                     and key[-1] != self._master_completed_key[-1]:
+            if (key is not None and key[:-1] == self._master_completed_key[:-1]
+                    and key[-1] != self._master_completed_key[-1]):
                 self.master_status.setText(self._enhance_text(
-                    'Prochaine étape : cliquez ✦ AUTO MASTER pour appliquer Enhance.',
-                    'Next: click ✦ AUTO MASTER to apply Enhance.'))
+                    'Prochaine étape : cliquez ✦ AUTO MASTER pour appliquer le nouveau réglage Enhance.',
+                    'Next: click ✦ AUTO MASTER to apply the new Enhance setting.'))
 
     def _continue_mastering(self):
         """Surface any navigation exception instead of silent no-op."""

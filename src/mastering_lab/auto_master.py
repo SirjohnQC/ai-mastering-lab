@@ -216,9 +216,16 @@ def master_song(source, output_dir, *, target_lufs=-14.0, target_tp=-1.0,
             try:
                 target = enhance_target if enhance_target is not None else enhance_mod.load_target(None)
                 enhance_report = enhance_mod.enhance_file(source, enh, enhance, target, stop=stop)
+            except MasteringCancelled:
+                raise
             except ValueError as exc:
                 msg = str(exc)
                 raise MasteringError(msg if msg.startswith('Enhance') else f'Enhance : {msg}') from exc
+            except Exception as exc:
+                detail = f'{type(exc).__name__}: {exc}'
+                raise MasteringError(
+                    f'Enhance a échoué ({detail}). Prochaine étape : réglez Enhance sur Désactivé et relancez. / '
+                    f'Enhance failed ({detail}). Next: set Enhance to Off and run again.') from exc
             enhance_sig = enhance_mod.signature(enhance, target)
             before = _measure(ffmpeg, enh, stop=stop)
         needed = ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset')

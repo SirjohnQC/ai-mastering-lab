@@ -103,3 +103,18 @@ def test_out_of_range_enhance_rejected(tmp_path):
         master_song(p, tmp_path, enhance=1.5)
     with pytest.raises(MasteringError):
         master_song(p, tmp_path, enhance=-0.1)
+
+
+def test_unexpected_enhance_failure_is_bilingual_with_next_step(tmp_path, monkeypatch):
+    p = _write_song(tmp_path / 'in.wav')
+
+    def boom(*a, **k):
+        raise OSError('disk full')
+    monkeypatch.setattr(enhance, 'enhance_audio', boom)
+    with pytest.raises(MasteringError) as info:
+        master_song(p, tmp_path / 'out', enhance=0.5)
+    text = str(info.value)
+    assert not isinstance(info.value, MasteringCancelled)
+    assert 'Prochaine étape' in text and 'Next: set Enhance to Off and run again.' in text
+    assert 'OSError: disk full' in text
+    assert not _leftovers(tmp_path)

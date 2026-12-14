@@ -93,14 +93,24 @@ def test_worker_unknown_strength_is_off(tmp_path, monkeypatch):
     assert 'enhance' not in cap['song'] and 'load' not in cap
 
 
-def test_worker_bad_target_errors_every_row(tmp_path, monkeypatch):
+def test_worker_bad_target_keeps_rows_and_explains(tmp_path, monkeypatch):
     (tmp_path / 'settings').mkdir()
     (tmp_path / 'settings' / 'enhance_target.json').write_text('{}', encoding='utf-8')
     cap = {}
-    items = _worker_run(tmp_path, monkeypatch, 'medium', cap)
+    from mastering_lab import album_studio_ui
+    from mastering_lab.album_studio_ui import AlbumBatchWorker
+    rows = [(0, {'path': 'a', 'title': 'A', 'kind': 'stereo', 'status': 'qc_pass', 'result': {'file': 'm.wav'}}),
+            (1, {'path': 'b', 'title': 'B', 'kind': 'stereo'})]
+    w = AlbumBatchWorker(rows, tmp_path / 'out', root=tmp_path, enhance='medium')
+    items = []
+    w.item.connect(lambda i, s, r, e: items.append((i, s, r, e)))
+    w.run()
     assert [i[0] for i in items] == [0, 1]
-    assert all(s == 'error' and e.startswith('Enhance : cible invalide') for _, s, e in items)
-    assert 'song' not in cap
+    assert items[0][1:3] == ('qc_pass', {'file': 'm.wav'})   # finished master kept
+    assert items[1][1:3] == ('waiting', None)
+    for *_, e in items:
+        assert e.startswith('Enhance : cible invalide')
+        assert 'Next: fix or delete settings/enhance_target.json, or pick Off.' in e
 
 
 def test_master_album_with_eq_forwards_enhance(tmp_path, monkeypatch):
