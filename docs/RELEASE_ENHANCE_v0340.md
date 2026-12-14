@@ -6,7 +6,7 @@ Status: prepared, not merged. The owner's listening check (below) is still to do
 Enhance is a free, gentler "Mixea" inside Auto Master. DistroKid's paid "Enhance audio" (Mixea) made "Everyday" sound better but overdid it. Enhance moves each song only part of the way toward Mixea's measured result, so it adapts to the song and never stacks a move on a band that already has it. Three stages run on the stereo file that reaches `master_song`, before the existing gain and limiter path:
 1. **Tone.** A smooth linear-phase EQ, the same on L and R. Per band: `strength x (target - song)`, at most +/-3 dB. The 16-20 kHz band is left alone when the song has almost nothing there.
 2. **Width.** A side-only EQ above 150 Hz, -1 to +3 dB. A mono check halves the width moves if the mono fold-down would lose more than 0.5 dB, and the report says so.
-3. **Glue.** A gentle stereo-linked compressor (1.6:1, soft knee, at most 3 dB of gain reduction) that shrinks the short-term loudness spread by `strength x 1.3 dB`.
+3. **Glue.** A gentle stereo-linked compressor (1.6:1, soft knee, at most 3 dB of gain reduction) that shrinks the short-term loudness spread by `strength x 1.3 dB`, net against the input song (the EQ may raise the spread first; the glue makes up for it).
 
 The existing measure, loudness, true-peak limiter and QC path then run unchanged: the master still lands at the usual loudness, never above -1 dBTP, never a sample peak above 0 dBFS. Cancel deletes the temporary file.
 

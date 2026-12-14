@@ -256,6 +256,23 @@ def test_glue_shrinks_spread_by_request():
     assert y.shape == x.shape and np.all(np.isfinite(y))
 
 
+def test_glue_goal_is_net_against_the_input_spread(monkeypatch):
+    # an EQ stage that raises the spread must not eat into the requested shrink
+    x, sr = _loud_quiet()
+    real = enhance.apply_tone_width
+
+    def raising(x_, sr_, tone, side, *, stop=None):
+        y_, tw = real(x_, sr_, tone, side, stop=stop)
+        y_ = y_.copy(); y_[sr_ * 15:] *= 1.2                     # +1.6 dB on the loud half
+        return y_, tw
+
+    monkeypatch.setattr(enhance, 'apply_tone_width', raising)
+    target = enhance.load_target(None)
+    y, rep = enhance.enhance_audio(x, sr, 0.5, target)
+    net = enhance.short_term_spread_db(x, sr) - enhance.short_term_spread_db(y, sr)
+    assert net == pytest.approx(0.5 * target['glue_spread_db'], abs=0.15)
+
+
 def test_glue_fast_estimate_agrees_with_rendered_spread():
     # the block-rate estimate used by the threshold search predicts the rendered spread
     x, sr = _loud_quiet()

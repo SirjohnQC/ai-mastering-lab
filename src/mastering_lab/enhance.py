@@ -538,12 +538,19 @@ def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop
         raise ValueError('Enhance : audio non fini (NaN/inf)')
     strength = float(strength)
     shape = measure_shape(x, sr)
+    s_in = short_term_spread_db(x, sr)
     tone = tone_moves(shape['mid_db'], target['mid_db'], strength)
     side = width_moves(shape['side_vs_mid_db'], target['side_vs_mid_db'], strength)
     y, tw = apply_tone_width(x, sr, tone, side, stop=stop)
     shrink = strength * float(target.get('glue_spread_db', 0.0))
     if math.isfinite(shrink):
-        y, gl = glue(y, sr, shrink, stop=stop)
+        goal = shrink
+        if shrink > 0 and s_in is not None:
+            # the goal is NET against the input: the EQ may have raised the spread already
+            s_eq = short_term_spread_db(y, sr)
+            if s_eq is not None and math.isfinite(s_in) and math.isfinite(s_eq):
+                goal = max(0.0, s_eq - (s_in - shrink))
+        y, gl = glue(y, sr, goal, stop=stop)
     else:
         gl = {'gr_avg_db': 0.0, 'gr_max_db': 0.0}
     report = {
