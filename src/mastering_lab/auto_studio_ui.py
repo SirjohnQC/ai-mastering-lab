@@ -3,6 +3,8 @@
 The streamlined screen deliberately does not pretend premixes are final streaming masters.
 """
 from __future__ import annotations
+import json
+import os
 import shutil
 import re
 import threading
@@ -10,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal, QThread, QUrl, QProcess
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QLabel, QPushButton, QFrame, QStackedWidget, QSlider, QMessageBox,
-    QFileDialog, QProgressBar, QCheckBox, QSizePolicy, QScrollArea, QLineEdit, QDialog, QTextEdit, QApplication)
+    QFileDialog, QProgressBar, QComboBox, QCheckBox, QSizePolicy, QScrollArea, QLineEdit, QDialog, QTextEdit, QApplication)
 from .mix_comparison import load_comparison, VARIANT_ORDER, VARIANT_LABELS
 from .waveform_preview import WaveformStrip, WaveformLoader
 from .ui_language import get_language, set_language, tr
@@ -117,8 +119,11 @@ class AutoMasterWorker(QThread):
     completed = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, source, output_dir, parent=None, *, song_title=None, mix_variant=None):
+    def __init__(self, source, output_dir, parent=None, *, song_title=None, mix_variant=None,
+                 enhance: str = 'off', root=None):
         super().__init__(parent)
+        self.enhance = enhance
+        self.root = Path(root) if root is not None else None
         self.source = Path(source)
         self.output_dir = Path(output_dir)
         self.stop_event = threading.Event()
@@ -131,9 +136,21 @@ class AutoMasterWorker(QThread):
     def run(self):
         from .auto_master import master_song, MasteringCancelled
         try:
+            from .enhance import STRENGTHS, load_target
+            strength = STRENGTHS.get(self.enhance, 0.0)   # an unknown value means Off
+            enhance_kw = {}
+            if strength > 0:
+                try:
+                    target = load_target(self.root)
+                except (ValueError, OSError) as exc:
+                    self.failed.emit(
+                        f'Enhance : cible invalide ({exc}). Prochaine étape : corrigez ou supprimez settings/enhance_target.json.')
+                    return
+                enhance_kw = {'enhance': strength, 'enhance_target': target}
             result = master_song(self.source, self.output_dir,
                 stop=self.stop_event,
-                progress=lambda description, percent: self.stage.emit(description, percent))
+                progress=lambda description, percent: self.stage.emit(description, percent),
+                **enhance_kw)
             if self.song_title:
                 from .album_export_naming import rename_album_master
                 result = rename_album_master(result, self.song_title, self.mix_variant)
@@ -852,6 +869,22 @@ class AutoStudioPage(QWidget):
         self.master_status = QLabel('En attente d’un mixage…')
         self.master_status.setWordWrap(True)
         ml.addWidget(self.master_status)
+        from .enhance import LEVEL_NAMES
+        enhance_row = QHBoxLayout()
+        enhance_row.addWidget(QLabel('Enhance'))
+        self.master_enhance = QComboBox()
+        for level, (fr_name, en_name) in LEVEL_NAMES.items():
+            self.master_enhance.addItem(self._enhance_text(fr_name, en_name), level)
+        self.master_enhance.setToolTip(self._enhance_text(
+            'Finition douce à la Mixea : médiums plus clairs, un peu plus de basses et de présence, '
+            'un peu plus large. Moyen = la moitié de Mixea.',
+            'Gentle Mixea-style polish: clearer middle, a bit more bass and presence, a bit wider. '
+            'Medium is half of Mixea.'))
+        self.master_enhance.setCurrentIndex(self.master_enhance.findData(self._load_enhance_level()))
+        self.master_enhance.currentIndexChanged.connect(self._enhance_changed)
+        enhance_row.addWidget(self.master_enhance)
+        enhance_row.addStretch(1)
+        ml.addLayout(enhance_row)
         self.master_run = QPushButton('✦  AUTO MASTER')
         self.master_run.setObjectName('primary')
         self.master_run.setMinimumHeight(52)
@@ -2034,6 +2067,37 @@ class AutoStudioPage(QWidget):
             pass
         return None
 
+    def _enhance_text(self, french, english):
+        return english if self._language == 'en' else french
+
+    def _enhance_settings_path(self):
+        return self.root / 'settings' / 'auto_master_settings.json'
+
+    def _read_enhance_settings(self):
+        try:
+            data = json.loads(self._enhance_settings_path().read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _load_enhance_level(self):
+        from .enhance import STRENGTHS
+        level = self._read_enhance_settings().get('enhance')
+        return level if isinstance(level, str) and level in STRENGTHS else 'medium'
+
+    def _enhance_changed(self, _index=None):
+        data = self._read_enhance_settings()
+        data['enhance'] = self.master_enhance.currentData()
+        path = self._enhance_settings_path()
+        tmp = path.with_name(path.name + '.tmp')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding='utf-8')
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        self._update_master_button()
+
     def _master_key(self):
         """Session fingerprint: source, contents, chosen mix and export title."""
         source = self._master_input
@@ -2042,7 +2106,8 @@ class AutoStudioPage(QWidget):
         try:
             stat = source.stat()
             return (str(source.resolve()), stat.st_size, stat.st_mtime_ns,
-                    self._master_mix_variant, self._song_title_for_export())
+                    self._master_mix_variant, self._song_title_for_export(),
+                    self.master_enhance.currentData() if hasattr(self, 'master_enhance') else 'medium')
         except OSError:
             return None
 
@@ -2063,6 +2128,13 @@ class AutoStudioPage(QWidget):
                                    'master_done' if processed else 'master_action'))
         if processed:
             self.master_status.setText(tr(self._language,'master_already'))
+        elif (self._master_result is not None and not running
+              and self._master_completed_key is not None):
+            key = self._master_key()
+            if key is not None and key[:-1] == self._master_completed_key[:-1]                     and key[-1] != self._master_completed_key[-1]:
+                self.master_status.setText(self._enhance_text(
+                    'Prochaine étape : cliquez ✦ AUTO MASTER pour appliquer Enhance.',
+                    'Next: click ✦ AUTO MASTER to apply Enhance.'))
 
     def _continue_mastering(self):
         """Surface any navigation exception instead of silent no-op."""
@@ -2155,7 +2227,8 @@ class AutoStudioPage(QWidget):
         self.master_progress.setValue(0)
         self.master_status.setText(tr(self._language,'master_starting'))
         worker = AutoMasterWorker(self._master_input, outdir, self,
-            song_title=self._master_song_title, mix_variant=self._master_mix_variant)
+            song_title=self._master_song_title, mix_variant=self._master_mix_variant,
+            enhance=self.master_enhance.currentData(), root=self.root)
         self._master_worker = worker
         worker.stage.connect(self._master_stage)
         worker.completed.connect(self._master_done)

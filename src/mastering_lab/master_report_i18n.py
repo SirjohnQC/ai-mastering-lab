@@ -26,4 +26,7 @@ def format_master_result(result: dict, language='fr') -> tuple[str,str]:
         f"{result['file']}\n"
         + (label + '; '.join(issues) if issues else done)
     )
+    summary = (result.get('enhance') or {}).get('summary')
+    if summary:
+        text += chr(10) + (summary.get('en') if en else summary.get('fr'))
     return status, text
