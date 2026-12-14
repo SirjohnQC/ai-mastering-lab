@@ -128,9 +128,9 @@ def test_reference_eq_lists_library_entries(app, tmp_path):
         w.close()
 
 
-def test_version_is_0_33_0():
+def test_version_is_0_34_0():
     from mastering_lab.version import APP_VERSION
-    assert APP_VERSION == '0.33.0'
+    assert APP_VERSION == '0.34.0'
 
 
 def _write_album(root, titles):
