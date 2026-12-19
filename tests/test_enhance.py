@@ -174,9 +174,10 @@ def test_apply_tone_hits_band_gain_and_keeps_length():
         assert rep['mono_fallback'] is False
 
 
-def test_side_only_gain_leaves_mid_alone():
+def test_side_only_gain_leaves_mid_alone(monkeypatch):
     # side moves +2 dB, tone 0: mid RMS unchanged within 0.05 dB; side above 400 Hz up 2 +/- 0.3 dB;
     # side content at 80 Hz unchanged within 0.1 dB
+    monkeypatch.setattr(enhance, 'VOICE_LIFT_MAX_DB', 0.0)   # width stage only; the voice guard is tested below
     sr = 48000
     n = sr * 3
     t = np.arange(n) / sr
@@ -479,13 +480,21 @@ def test_voice_bands_widen_at_plain_strength():
     assert rep['width_db'][3] == pytest.approx(3.0)
 
 
-def test_voice_guard_restores_centre_share():
-    x, sr = _ms_song(8.0)
-    y, info = enhance.apply_tone_width(x, sr, [0.0] * 12, [0.0, 0.0] + [1.0] * 10)
+@pytest.mark.parametrize('under, move', [(8.0, 1.0), (4.0, 1.0), (2.0, 0.8)])
+def test_voice_guard_light_lift(under, move):
+    # Owner pick 2026-12-19 ("voice light"): the lift equals the drop in voice-range centre share
+    # (a partial give-back), not the side's growth. The voice ends up between width-only and before.
+    x, sr = _ms_song(under)
     before = enhance.voice_share_db(*_ms(x), sr)
+    y, info = enhance.apply_tone_width(x, sr, [0.0] * 12, [0.0, 0.0] + [move] * 10)
+    assert not info['mono_fallback']
+    m = (x[:, 0] + x[:, 1]) / 2
+    width_only = enhance.voice_share_db(m, (y[:, 0] - y[:, 1]) / 2, sr)
+    drop = before - width_only
+    assert drop > 0.15
+    assert info['voice_lift_db'] == pytest.approx(drop, abs=0.01)
     after = enhance.voice_share_db(*_ms(y), sr)
-    assert after == pytest.approx(before, abs=0.15)
-    assert 0.0 < info['voice_lift_db'] <= 1.0
+    assert width_only < after < before
 
 
 def test_voice_guard_lift_capped(monkeypatch):

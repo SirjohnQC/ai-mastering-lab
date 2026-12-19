@@ -15,7 +15,7 @@ Anti-goal: a voice louder than today (this is a guard, not a vocal boost).
 
 ## Design
 1. **Gentler width in the voice range.** Bands 5-7 (1-2, 2-3.5, 3.5-5 kHz) follow the width target at plain `strength` (as before the 2026-12-19 tuning), not `2 x strength`. Other bands above 150 Hz keep `WIDTH_GAIN` 2.
-2. **Centre-share restore.** Voice-range centre share `P = mid energy / (mid + side energy)` over 1-5 kHz. Tone EQ moves mid and side equally, so only width changes P. After the width stage (and after a mono-fallback halving, if any), if P dropped, lift the mid in bands 5-7 by the drop in dB, **at most +1.0 dB**, through the same smooth linear-phase curve. Never cut.
+2. **Centre-share give-back (light, owner pick).** Voice-range centre share `P = mid energy / (mid + side energy)` over 1-5 kHz. Tone EQ moves mid and side equally, so only width changes P. After the width stage (and after a mono-fallback halving, if any), if P dropped, lift the mid in bands 5-7 by the drop in dB, **at most +1.0 dB**, through the same smooth linear-phase curve. Never cut.
 3. **Report.** The Enhance report gets `voice_lift_db`; the song's summary line adds "voice kept in front +x.x dB" / "voix gardée devant +x.x dB" when the lift is above 0.05 dB.
 4. **Signature.** The reuse signature gains a voice-guard marker (e.g. `0.50:w2b1.5v1:<sha>`), so songs mastered with today's Enhance are re-mastered.
 
@@ -26,3 +26,6 @@ Anti-goal: a voice louder than today (this is a guard, not a vocal boost).
 
 ## Left to the builder
 Exact place of the P measurement (inside `apply_tone_width`, after the side stage), the FIR reuse, and the test signals.
+
+## Owner ruling after review (2026-12-19)
+Review found that "lift by the drop in P" gives back only part of the share (8-49% on test noise); an exact restore needs a lift equal to the side's voice-range growth. Both were rendered. The exact one hit the 1 dB cap on "Everyday" (+0.5..0.7 dB at 1-5 kHz against the signed-off version). Owner listened and picked **light** (lift = drop in P, as built). The "P back within 0.1 dB" check is replaced by: lift equals the drop, and the share ends between width-only and before.
