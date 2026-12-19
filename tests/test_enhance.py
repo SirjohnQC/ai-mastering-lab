@@ -366,7 +366,30 @@ def test_signature_changes_with_strength_and_target():
     assert enhance.signature(0.0, t) == 'off'
     assert enhance.signature(0.3, t) != enhance.signature(0.5, t)
     assert enhance.signature(0.5, {**t, 'sha256': '0' * 64}) != enhance.signature(0.5, t)
-    assert enhance.signature(0.5, t) == f'0.50:{t["sha256"]}'
+    assert enhance.signature(0.5, t) == f'0.50:w2b1.5:{t["sha256"]}'
+
+
+def test_width_and_bass_follow_target_further_than_tone():
+    assert enhance.width_strength(0.5) == pytest.approx(1.0)
+    assert enhance.width_strength(0.3) == pytest.approx(0.6)
+    assert enhance.width_strength(0.0) == 0.0
+    assert enhance.width_strength(0.9) == 1.0
+    assert enhance.bass_strength(0.5) == pytest.approx(0.75)
+    assert enhance.bass_strength(0.3) == pytest.approx(0.45)
+    assert enhance.bass_strength(0.9) == 1.0
+
+
+def test_enhance_audio_bass_bands_move_further_than_the_rest():
+    sr = 48000
+    rng = np.random.default_rng(3)
+    x = rng.standard_normal((sr * 4, 2)) * 0.05
+    shape = enhance.measure_shape(x, sr)
+    target = {**enhance.load_target(None),
+              'mid_db': [v + 2.0 if v is not None else None for v in shape['mid_db']]}
+    _, rep = enhance.enhance_audio(x, sr, 0.5, target)
+    assert rep['tone_db'][0] == pytest.approx(1.5, abs=0.02)
+    assert rep['tone_db'][1] == pytest.approx(1.5, abs=0.02)
+    assert rep['tone_db'][5] == pytest.approx(1.0, abs=0.02)
 
 
 def test_summary_text_wording():

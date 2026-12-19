@@ -16,6 +16,11 @@ BAND_EDGES_HZ: tuple = (20.0, 60.0, 120.0, 250.0, 500.0, 1000.0, 2000.0, 3500.0,
 BAND_CENTRES_HZ: tuple = tuple(
     math.sqrt(lo * hi) for lo, hi in zip(BAND_EDGES_HZ[:-1], BAND_EDGES_HZ[1:]))
 STRENGTHS = {'off': 0.0, 'light': 0.3, 'medium': 0.5}
+# Owner listening (2026-12-19, "Everyday" vs Mixea): width follows the target twice as far as tone
+# (Mixea was wider), and the two bass bands (20-120 Hz) 1.5x as far (between ours and Mixea's bass).
+WIDTH_GAIN = 2.0
+BASS_GAIN = 1.5
+_BASS_BANDS = 2
 LEVEL_NAMES = {'off': ('Désactivé', 'Off'), 'light': ('Léger', 'Light'), 'medium': ('Moyen', 'Medium')}
 TARGET_SCHEMA = 1
 _FLOOR = 1e-20
@@ -524,11 +529,21 @@ def summary_text(report: dict) -> tuple:
     return fr, en
 
 
+def width_strength(strength: float) -> float:
+    """How far width follows the target: strength x WIDTH_GAIN, at most the full gap."""
+    return min(1.0, float(strength) * WIDTH_GAIN)
+
+
+def bass_strength(strength: float) -> float:
+    """How far the bass bands (20-120 Hz) follow the target: strength x BASS_GAIN, at most the full gap."""
+    return min(1.0, float(strength) * BASS_GAIN)
+
+
 def signature(strength: float, target: dict | None) -> str:
     """Reuse signature: 'off', or '<strength>:<target sha256>'."""
     if not strength:
         return 'off'
-    return f'{float(strength):.2f}:{(target or {}).get("sha256")}'
+    return f'{float(strength):.2f}:w{WIDTH_GAIN:g}b{BASS_GAIN:g}:{(target or {}).get("sha256")}'
 
 
 def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop=None) -> tuple:
@@ -540,7 +555,9 @@ def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop
     shape = measure_shape(x, sr)
     s_in = short_term_spread_db(x, sr)
     tone = tone_moves(shape['mid_db'], target['mid_db'], strength)
-    side = width_moves(shape['side_vs_mid_db'], target['side_vs_mid_db'], strength)
+    bass = tone_moves(shape['mid_db'], target['mid_db'], bass_strength(strength))
+    tone[:_BASS_BANDS] = bass[:_BASS_BANDS]
+    side = width_moves(shape['side_vs_mid_db'], target['side_vs_mid_db'], width_strength(strength))
     y, tw = apply_tone_width(x, sr, tone, side, stop=stop)
     shrink = strength * float(target.get('glue_spread_db', 0.0))
     if math.isfinite(shrink):

@@ -41,16 +41,17 @@ def test_everyday_medium():
     shrink = a['spread_db'] - b['spread_db']
     cfg = copy.deepcopy(DEFAULT_SETTINGS['spectrum'])
     lab = label_findings(find_clicks(x, sr, cfg), find_clicks(y, sr, cfg))
-    print('\nband moves (dB):  got / half-Mixea target')
+    want = [MIXEA_MOVE[i] * (0.75 if i < 2 else 0.5) for i in range(12)]   # bass bands: BASS_GAIN 1.5
+    print('\nband moves (dB):  got / target (half of Mixea, three quarters for bass)')
     for i in range(12):
-        print(f'  band {i:2d}: {moves[i]:+.2f} / {MIXEA_MOVE[i] / 2:+.2f}'
-              f'  (diff {moves[i] - MIXEA_MOVE[i] / 2:+.2f}){"  exempt" if i == 11 else ""}')
-    print(f'width: {width:+.2f} dB (want 1.2 +/- 0.5)')
+        print(f'  band {i:2d}: {moves[i]:+.2f} / {want[i]:+.2f}'
+              f'  (diff {moves[i] - want[i]:+.2f}){"  exempt" if i == 11 else ""}')
+    print(f'width: {width:+.2f} dB (want 1.7 +/- 0.5)')
     print(f'spread: {a["spread_db"]:.2f} -> {b["spread_db"]:.2f}, shrink {shrink:.2f} (want 0.4-1.0)')
     print('new clicks:', lab['added'])
     for i in range(11):                                        # 16-20 kHz exempt
-        assert abs(moves[i] - MIXEA_MOVE[i] / 2) <= 0.75, i
-    assert abs(width - 1.2) <= 0.5
+        assert abs(moves[i] - want[i]) <= 0.75, i
+    assert abs(width - 1.7) <= 0.5            # WIDTH_GAIN 2 (owner verdict 2026-12-19)
     assert 0.4 <= shrink <= 1.0
     assert not lab['added']
 
