@@ -366,7 +366,7 @@ def test_signature_changes_with_strength_and_target():
     assert enhance.signature(0.0, t) == 'off'
     assert enhance.signature(0.3, t) != enhance.signature(0.5, t)
     assert enhance.signature(0.5, {**t, 'sha256': '0' * 64}) != enhance.signature(0.5, t)
-    assert enhance.signature(0.5, t) == f'0.50:w2b1.5:{t["sha256"]}'
+    assert enhance.signature(0.5, t) == f'0.50:w2b1.5v1:{t["sha256"]}'
 
 
 def test_width_and_bass_follow_target_further_than_tone():
@@ -453,3 +453,73 @@ def test_enhance_file_writes_float_at_source_rate(tmp_path):
     info = sf.info(str(dst))
     assert info.subtype == 'FLOAT' and info.samplerate == 44100 and info.channels == 2
     assert rep['level'] == 'medium'
+
+
+# ---- Voice guard (2026-12-19): keep the lead vocal in front when widening ----
+
+def _ms_song(side_under_mid_db, seconds=6, sr=48000, seed=11):
+    rng = np.random.default_rng(seed)
+    m = rng.normal(0, .1, sr * seconds)
+    s = rng.normal(0, .1, sr * seconds) * 10 ** (-side_under_mid_db / 20)
+    return np.column_stack([m + s, m - s]), sr
+
+
+def _ms(y):
+    return (y[:, 0] + y[:, 1]) / 2, (y[:, 0] - y[:, 1]) / 2
+
+
+def test_voice_bands_widen_at_plain_strength():
+    x, sr = _ms_song(8.0)
+    shape = enhance.measure_shape(x, sr)
+    target = {**enhance.load_target(None),
+              'side_vs_mid_db': [v + 4.0 if v is not None else None for v in shape['side_vs_mid_db']]}
+    _, rep = enhance.enhance_audio(x, sr, 0.5, target)
+    assert not rep['mono_fallback']
+    assert rep['width_db'][5:8] == pytest.approx([2.0] * 3, abs=0.05)
+    assert rep['width_db'][3] == pytest.approx(3.0)
+
+
+def test_voice_guard_restores_centre_share():
+    x, sr = _ms_song(8.0)
+    y, info = enhance.apply_tone_width(x, sr, [0.0] * 12, [0.0, 0.0] + [1.0] * 10)
+    before = enhance.voice_share_db(*_ms(x), sr)
+    after = enhance.voice_share_db(*_ms(y), sr)
+    assert after == pytest.approx(before, abs=0.15)
+    assert 0.0 < info['voice_lift_db'] <= 1.0
+
+
+def test_voice_guard_lift_capped(monkeypatch):
+    # On noise the mono check halves big side moves before the drop reaches 1 dB, so the cap is
+    # proven with a lower cap: a drop of about 0.65 dB must stop at 0.3.
+    monkeypatch.setattr(enhance, 'VOICE_LIFT_MAX_DB', 0.3)
+    x, sr = _ms_song(2.0)
+    _, info = enhance.apply_tone_width(x, sr, [0.0] * 12, [0.0, 0.0] + [3.0] * 10)
+    assert info['voice_lift_db'] == pytest.approx(0.3)
+    assert enhance.voice_share_db(np.zeros(48000), np.zeros(48000), 48000) is None
+
+
+def test_voice_guard_no_side_no_lift():
+    x = np.repeat(np.random.default_rng(4).normal(0, .1, (48000 * 4, 1)), 2, axis=1)
+    _, info = enhance.apply_tone_width(x, 48000, [0.0] * 12, [0.0, 0.0] + [2.0] * 10)
+    assert info['voice_lift_db'] == 0.0
+    _, info1 = enhance.apply_tone_width(x[:, :1], 48000, [0.0] * 12, [0.0, 0.0] + [2.0] * 10)
+    assert info1['voice_lift_db'] == 0.0
+
+
+def test_voice_guard_silent_voice_range():
+    sr = 48000
+    tt = np.arange(sr * 4) / sr
+    x = np.column_stack([np.sin(2 * np.pi * 100 * tt), 0.5 * np.sin(2 * np.pi * 100 * tt)]) * .3
+    y, info = enhance.apply_tone_width(x, sr, [0.0] * 12, [0.0, 0.0] + [2.0] * 10)
+    assert np.all(np.isfinite(y)) and info['voice_lift_db'] == 0.0
+
+
+def test_summary_text_voice_line():
+    base = {'level': 'medium', 'tone_db': [0] * 12, 'width_db': [0] * 12,
+            'glue_gr_avg_db': 0, 'mono_fallback': False}
+    fr, en = enhance.summary_text({**base, 'voice_lift_db': 0.6})
+    assert en.endswith(' · voice kept in front +0.6 dB')
+    assert fr.endswith(' · voix gardée devant +0.6 dB')
+    for rep in ({**base, 'voice_lift_db': 0.04}, base):
+        fr, en = enhance.summary_text(rep)
+        assert 'voice' not in en and 'voix' not in fr

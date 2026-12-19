@@ -21,6 +21,12 @@ STRENGTHS = {'off': 0.0, 'light': 0.3, 'medium': 0.5}
 WIDTH_GAIN = 2.0
 BASS_GAIN = 1.5
 _BASS_BANDS = 2
+# Voice guard (owner, 2026-12-19: "the voice feels a bit less in front"): the voice range widens at
+# plain strength, then the mid there gets back the centre share the widening took, at most +1 dB.
+VOICE_BANDS = (5, 6, 7)          # 1-2, 2-3.5, 3.5-5 kHz
+VOICE_LIFT_MAX_DB = 1.0
+_VOICE_GUARD_VERSION = 1
+_VOICE_FLOOR_DB = -120.0
 LEVEL_NAMES = {'off': ('Désactivé', 'Off'), 'light': ('Léger', 'Light'), 'medium': ('Moyen', 'Medium')}
 TARGET_SCHEMA = 1
 _FLOOR = 1e-20
@@ -232,6 +238,17 @@ def _mono_gap_db(mid: np.ndarray, side: np.ndarray, sr: int) -> float:
     return gap if math.isfinite(gap) else 0.0
 
 
+def voice_share_db(mid: np.ndarray, side: np.ndarray, sr: int) -> float | None:
+    """Centre share of the voice range: 10*log10(mid power / (mid + side power)) over VOICE_BANDS."""
+    m_db, s_db = _band_db(mid, sr), _band_db(side, sr)
+    m = sum(10.0 ** (m_db[i] / 10.0) for i in VOICE_BANDS if m_db[i] is not None)
+    sd = sum(10.0 ** (s_db[i] / 10.0) for i in VOICE_BANDS if s_db[i] is not None)
+    # None when the voice range is silent (below -120 dB/Hz): no voice there to keep in front.
+    if not math.isfinite(m + sd) or m + sd < 10.0 ** (_VOICE_FLOOR_DB / 10.0):
+        return None
+    return float(10.0 * math.log10(max(m, _FLOOR) / (m + sd)))
+
+
 def apply_tone_width(x: np.ndarray, sr: int, tone: list, side: list, *, stop=None) -> tuple:
     """Mid gets FIR(tone); side gets FIR(tone + side curve). Linear phase, zero delay.
 
@@ -256,9 +273,10 @@ def apply_tone_width(x: np.ndarray, sr: int, tone: list, side: list, *, stop=Non
     if n_ch == 1:
         y = _conv(x[:, 0], h_tone)[:, None]
         return y, {'side_db': [0.0] * 12, 'mono_fallback': False,
-                   'mono_gap_before_db': 0.0, 'mono_gap_after_db': 0.0}
+                   'mono_gap_before_db': 0.0, 'mono_gap_after_db': 0.0, 'voice_lift_db': 0.0}
 
-    mid = _conv((x[:, 0] + x[:, 1]) / 2.0, h_tone)
+    m_raw = (x[:, 0] + x[:, 1]) / 2.0
+    mid = _conv(m_raw, h_tone)
     s_raw = (x[:, 0] - x[:, 1]) / 2.0
     s_tone = _conv(s_raw, h_tone)
     gap_before = _mono_gap_db(mid, s_tone, sr)
@@ -277,13 +295,23 @@ def apply_tone_width(x: np.ndarray, sr: int, tone: list, side: list, *, stop=Non
         side_moves = [v / 2.0 for v in side_moves]
         s_out = _side_stage(side_moves)
         gap_after = _mono_gap_db(mid, s_out, sr)
-    del s_tone, s_raw
+    # Voice guard: give the mid back the voice-range centre share the width stage took.
+    p_before, p_after = voice_share_db(mid, s_tone, sr), voice_share_db(mid, s_out, sr)
+    drop = (p_before - p_after) if p_before is not None and p_after is not None else 0.0
+    lift = _clamp(drop, 0.0, VOICE_LIFT_MAX_DB) if math.isfinite(drop) else 0.0
+    if lift < 1e-3:
+        lift = 0.0
+    if lift > 0.0:
+        lift_moves = [lift if i in VOICE_BANDS else 0.0 for i in range(12)]
+        mid = _conv(m_raw, _design_fir(sr, tone_db + curve_db(grid, lift_moves), grid))
+    del s_tone, s_raw, m_raw
 
     y = np.empty((x.shape[0], 2), dtype=np.float64)
     np.add(mid, s_out, out=y[:, 0])
     np.subtract(mid, s_out, out=y[:, 1])
     return y, {'side_db': side_moves, 'mono_fallback': fallback,
-               'mono_gap_before_db': float(gap_before), 'mono_gap_after_db': float(gap_after)}
+               'mono_gap_before_db': float(gap_before), 'mono_gap_after_db': float(gap_after),
+               'voice_lift_db': float(lift)}
 
 
 # ---- Glue: gentle stereo-linked compressor, threshold from short-term spread ----
@@ -523,6 +551,10 @@ def summary_text(report: dict) -> tuple:
     fr = (f'Enhance ({name_fr}) : basses {_signed(bass)} dB, bas-m\u00e9diums {_signed(low_mids)} dB, '
           f'pr\u00e9sence {_signed(presence)} dB, largeur {_signed(wide)} dB, '
           f'compression douce {glue_db:.1f} dB')
+    voice = float(report.get('voice_lift_db', 0.0) or 0.0)
+    if voice > 0.05:
+        en += f' \u00b7 voice kept in front {_signed(voice)} dB'
+        fr += f' \u00b7 voix gard\u00e9e devant {_signed(voice)} dB'
     if report.get('mono_fallback'):
         en += ' \u00b7 width halved (mono safety)'
         fr += ' \u00b7 largeur r\u00e9duite de moiti\u00e9 (mono)'
@@ -543,7 +575,8 @@ def signature(strength: float, target: dict | None) -> str:
     """Reuse signature: 'off', or '<strength>:<target sha256>'."""
     if not strength:
         return 'off'
-    return f'{float(strength):.2f}:w{WIDTH_GAIN:g}b{BASS_GAIN:g}:{(target or {}).get("sha256")}'
+    return (f'{float(strength):.2f}:w{WIDTH_GAIN:g}b{BASS_GAIN:g}v{_VOICE_GUARD_VERSION}:'
+            f'{(target or {}).get("sha256")}')
 
 
 def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop=None) -> tuple:
@@ -558,6 +591,9 @@ def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop
     bass = tone_moves(shape['mid_db'], target['mid_db'], bass_strength(strength))
     tone[:_BASS_BANDS] = bass[:_BASS_BANDS]
     side = width_moves(shape['side_vs_mid_db'], target['side_vs_mid_db'], width_strength(strength))
+    plain = width_moves(shape['side_vs_mid_db'], target['side_vs_mid_db'], strength)
+    for i in VOICE_BANDS:
+        side[i] = plain[i]
     y, tw = apply_tone_width(x, sr, tone, side, stop=stop)
     shrink = strength * float(target.get('glue_spread_db', 0.0))
     if math.isfinite(shrink):
@@ -578,6 +614,7 @@ def enhance_audio(x: np.ndarray, sr: int, strength: float, target: dict, *, stop
         'glue_gr_avg_db': _r2(gl['gr_avg_db']),
         'glue_gr_max_db': _r2(gl['gr_max_db']),
         'mono_fallback': bool(tw['mono_fallback']),
+        'voice_lift_db': _r2(tw.get('voice_lift_db', 0.0)),
         'target_sha256': target.get('sha256'),
     }
     fr, en = summary_text(report)
